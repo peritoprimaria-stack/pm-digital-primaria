@@ -3960,7 +3960,7 @@ function generarReporteDocentes() {
     });
 
     var html = "<div class=\"table-container\"><table class=\"data-table\">" +
-      "<thead><tr><th>Docente</th><th>Total ausencias</th><th>Motivos</th><th>Fechas</th></tr></thead><tbody>";
+      "<thead><tr><th>Docente</th><th>Cursos afectados</th><th>Total ausencias</th><th>Motivos</th><th>Fechas</th></tr></thead><tbody>";
 
     Object.keys(porDocente).sort().forEach(function(doc) {
       var ausencias = porDocente[doc];
@@ -3970,6 +3970,7 @@ function generarReporteDocentes() {
       var fechasStr = ausencias.map(function(a){ return a.fecha; }).join(", ");
       html += "<tr>" +
         "<td><strong>"+doc+"</strong></td>" +
+        "<td style=\"font-size:12px\">"+(cursosUnion(ausencias).join("<br>")||"—")+"</td>" +
         "<td style=\"text-align:center;font-weight:600;color:var(--danger)\">"+ausencias.length+"</td>" +
         "<td style=\"font-size:12px\">"+motivoStr+"</td>" +
         "<td style=\"font-size:11px;color:var(--text-light)\">"+fechasStr+"</td>" +
@@ -4007,7 +4008,7 @@ function imprimirReporteDocentes() {
   "</div>";
 
   html += "<table><thead><tr>" +
-    "<th>Docente</th><th style='text-align:center'>Días</th><th>Motivo</th><th>Reemplazante</th><th style='text-align:center'>Movimiento</th>" +
+    "<th>Docente</th><th>Cursos afectados</th><th style='text-align:center'>Días</th><th>Motivo</th><th>Reemplazante</th><th style='text-align:center'>Movimiento</th>" +
   "</tr></thead><tbody>";
 
   Object.keys(r.porDocente).sort().forEach(function(doc) {
@@ -4027,6 +4028,7 @@ function imprimirReporteDocentes() {
     var motivoStr = Object.keys(motivos).map(function(m){ return m+" ("+motivos[m]+")"; }).join(", ");
     var reemplStr = Object.keys(reemplazantes).join(", ") || "—";
     html += "<tr><td><strong>"+doc+"</strong></td>" +
+      "<td>"+(cursosUnion(ausencias).join("<br>")||"—")+"</td>" +
       "<td style='text-align:center;font-weight:600;color:#C62828'>"+dias+"</td>" +
       "<td>"+motivoStr+"</td>" +
       "<td>"+reemplStr+"</td>" +
@@ -4069,7 +4071,7 @@ function exportarReporteDocentesExcel() {
       [esc],
       ["Reporte de Ausencias Docentes — Del " + r.desde + " al " + r.hasta],
       [],
-      ["Docente","Fecha desde","Fecha hasta","Días","Motivo","Reemplazante","Movimiento"]
+      ["Docente","Cursos afectados","Fecha desde","Fecha hasta","Días","Motivo","Reemplazante","Movimiento"]
     ];
     r.data.forEach(function(a) {
       var d1 = new Date((a.fecha||"")+"T12:00:00");
@@ -4077,6 +4079,7 @@ function exportarReporteDocentesExcel() {
       var dias = Math.round((d2-d1)/(1000*60*60*24))+1;
       detalle.push([
         a.docente_nombre,
+        cursosAusenciaTexto(a),
         a.fecha,
         a.fecha_hasta || a.fecha,
         dias,
@@ -4091,7 +4094,7 @@ function exportarReporteDocentesExcel() {
       [esc],
       ["Resumen por Docente — Del " + r.desde + " al " + r.hasta],
       [],
-      ["Docente","Total días","Motivos","Reemplazante","Movimiento"]
+      ["Docente","Cursos afectados","Total días","Motivos","Reemplazante","Movimiento"]
     ];
     Object.keys(r.porDocente).sort().forEach(function(doc) {
       var ausencias = r.porDocente[doc];
@@ -4106,6 +4109,7 @@ function exportarReporteDocentesExcel() {
       });
       resumen.push([
         doc,
+        cursosUnion(ausencias).join(", ") || "—",
         totalDias,
         Object.keys(motivos).map(function(m){ return m+" ("+motivos[m]+")"; }).join(", "),
         Object.keys(reemplazantes).join(", ") || "—",
@@ -4117,12 +4121,12 @@ function exportarReporteDocentesExcel() {
     var wb = XLSX.utils.book_new();
 
     var ws1 = XLSX.utils.aoa_to_sheet(detalle);
-    ws1["!cols"] = [{wch:30},{wch:12},{wch:12},{wch:6},{wch:30},{wch:20},{wch:12}];
+    ws1["!cols"] = [{wch:30},{wch:34},{wch:12},{wch:12},{wch:6},{wch:30},{wch:20},{wch:12}];
     // Estilo encabezado (SheetJS community no soporta estilos, pero sí anchos)
     XLSX.utils.book_append_sheet(wb, ws1, "Detalle");
 
     var ws2 = XLSX.utils.aoa_to_sheet(resumen);
-    ws2["!cols"] = [{wch:30},{wch:10},{wch:35},{wch:20},{wch:12}];
+    ws2["!cols"] = [{wch:30},{wch:40},{wch:10},{wch:35},{wch:20},{wch:12}];
     XLSX.utils.book_append_sheet(wb, ws2, "Resumen");
 
     // ── Descargar ─────────────────────────────────────────────
@@ -4583,7 +4587,7 @@ function renderListaAusencias(data) {
     return;
   }
   var html = '<div class="table-container"><table class="data-table"><thead><tr>' +
-    '<th>Docente</th><th>Desde</th><th>Hasta</th><th>Días</th><th>Motivo</th><th>Reemplazante</th><th style="text-align:center">Movimiento</th><th>Acciones</th>' +
+    '<th>Docente</th><th>Cursos afectados</th><th>Desde</th><th>Hasta</th><th>Días</th><th>Motivo</th><th>Reemplazante</th><th style="text-align:center">Movimiento</th><th>Acciones</th>' +
     '</tr></thead><tbody>';
   data.forEach(function(a, idx) {
     var d1 = new Date((a.fecha||"")+"T12:00:00");
@@ -4593,6 +4597,7 @@ function renderListaAusencias(data) {
     var dataStr = encodeURIComponent(JSON.stringify(a));
     html += '<tr>' +
       '<td><strong>'+a.docente_nombre+'</strong></td>' +
+      '<td style="font-size:12px">'+(cursosAusenciaTexto(a).split(/\s*,\s*/).filter(Boolean).join('<br>')||'—')+'</td>' +
       '<td>'+a.fecha+'</td>' +
       '<td>'+(a.fecha_hasta && a.fecha_hasta !== a.fecha ? a.fecha_hasta : '—')+'</td>' +
       '<td style="text-align:center;font-weight:600;color:'+(dias>1?"var(--danger)":"inherit")+'">'+dias+'</td>' +
@@ -4639,6 +4644,9 @@ function editarAusencia(dataStr) {
       '<input id="eaOtraTexto" class="form-control" value="'+(a.motivo&&a.motivo.startsWith('Otro:')?a.motivo.replace('Otro: ',''):'')+'"></div>' +
     '<div class="form-group"><label class="form-label">Reemplazante</label>' +
       '<input id="eaReemplazante" class="form-control" value="'+(a.reemplazante||'')+'"></div>' +
+    '<div class="form-group"><label class="form-label">Cursos afectados</label>' +
+      '<div style="display:flex;gap:6px"><input id="eaCursos" class="form-control" placeholder="Ej: 3° A (Mañana), 5° B (Tarde)" value="'+cursosAusenciaTexto(a)+'">' +
+      '<button type="button" class="btn btn-outline" style="white-space:nowrap" onclick="recalcularCursosEdicion()" title="Volver a calcular desde el horario">↻ Horario</button></div></div>' +
     '<div class="form-group"><label class="form-label">¿Va por movimientos?</label>' +
       '<div style="display:flex;gap:16px;margin-top:6px">' +
         '<label style="display:flex;align-items:center;gap:6px;cursor:pointer">' +
@@ -4673,6 +4681,7 @@ function guardarEdicionAusencia(fechaOrig, docenteOrig) {
     docente_nombre:  v("eaNombre"),
     motivo:          motivo,
     reemplazante:    v("eaReemplazante"),
+    cursos:          v("eaCursos"),
     movimiento:      movRadio ? movRadio.value : "No"
   }, function(res) {
     if (res.ok) { cerrarModal(); toast("✅ Ausencia actualizada"); cargarAusenciasDocentes(); }
@@ -4689,6 +4698,85 @@ function eliminarAusencia(fecha, docente) {
     if (res.ok) { toast("✅ Ausencia eliminada"); cargarAusenciasDocentes(); }
     else toast("❌ " + res.error);
   });
+}
+
+// ── Cursos donde dicta un docente (según Cursos + Horario_Detalle) ─────────
+function _mismoDocente(a, b) {
+  a = String(a || "").toUpperCase().replace(/\.$/, "").trim();
+  b = String(b || "").toUpperCase().replace(/\.$/, "").trim();
+  return !!a && !!b && (a === b || a.split(" ")[0] === b.split(" ")[0]);
+}
+function cursosDeDocente(nombreDocente, desde, hasta) {
+  var diasMap = ['domingo','lunes','martes','miercoles','jueves','viernes','sabado'];
+  var dias = {}, d1 = new Date(desde + 'T12:00:00'), d2 = new Date((hasta || desde) + 'T12:00:00');
+  for (var d = new Date(d1), n = 0; d <= d2 && n < 400; d.setDate(d.getDate() + 1), n++) {
+    var nom = diasMap[d.getDay()];
+    if (nom !== 'domingo' && nom !== 'sabado') dias[nom] = true;
+  }
+  var res = [];
+  Object.keys(HORARIO_2026 || {}).forEach(function(key) {
+    if (key.charAt(0) === '_') return;
+    var c = HORARIO_2026[key], base = c.grado + "° " + c.seccion;
+    function etiqueta(tipo) {
+      var partes = [c.turno, tipo === 'horas' ? 'horas' : ''].filter(Boolean);
+      return base + (partes.length ? " (" + partes.join(" · ") + ")" : "");
+    }
+    if (c.maestra_titular && _mismoDocente(nombreDocente, c.maestra_titular)) {
+      res.push({ etiqueta: etiqueta('titular'), tipo: 'titular', turno: c.turno || "" });
+      return;
+    }
+    var tieneHoras = (c.horas || []).some(function(h) {
+      return Object.keys(dias).some(function(dn) { return _mismoDocente(nombreDocente, h[dn]); });
+    });
+    if (tieneHoras) res.push({ etiqueta: etiqueta('horas'), tipo: 'horas', turno: c.turno || "" });
+  });
+  return res;
+}
+// Texto de cursos de una ausencia: el guardado al registrarla o, si no hay, el calculado desde el horario
+function cursosAusenciaTexto(a) {
+  if (a.cursos) return String(a.cursos);
+  return cursosDeDocente(a.docente_nombre, a.fecha, a.fecha_hasta || a.fecha).map(function(x) { return x.etiqueta; }).join(", ");
+}
+function cursosUnion(ausencias) {
+  var vistos = {}, lista = [];
+  ausencias.forEach(function(a) {
+    cursosAusenciaTexto(a).split(/\s*,\s*/).forEach(function(c) {
+      c = c.trim(); if (c && !vistos[c]) { vistos[c] = 1; lista.push(c); }
+    });
+  });
+  return lista;
+}
+function previsualizarImpacto() {
+  var el = document.getElementById("adImpacto");
+  if (!el) return;
+  var nombre = v("adNombre"), desde = v("adFecha"), hasta = v("adFechaHasta") || desde;
+  if (!nombre || !desde) { el.innerHTML = ""; return; }
+  var lista = cursosDeDocente(nombre, desde, hasta);
+  var html = '<div class="form-group"><label class="form-label">Cursos afectados <small style="font-weight:400;color:var(--text-light)">(se registra una sola ausencia; destildá los que no correspondan)</small></label>';
+  if (lista.length) {
+    html += lista.map(function(x) {
+      return '<label style="display:flex;align-items:center;gap:8px;padding:5px 8px;margin-bottom:4px;background:#f5f7fa;border-radius:6px;cursor:pointer;font-size:13px">' +
+        '<input type="checkbox" class="adCursoChk" value="' + x.etiqueta + '" checked style="width:16px;height:16px;accent-color:#B71C1C">' +
+        '<span><b>' + x.etiqueta + '</b> <small style="color:var(--text-light)">' + (x.tipo === 'titular' ? 'titular' : 'horas especiales') + '</small></span></label>';
+    }).join('');
+  } else {
+    html += '<div style="font-size:12px;color:var(--text-light);margin-bottom:6px">No encontré a este docente en los horarios cargados. Podés escribir los cursos a mano.</div>';
+  }
+  html += '<input id="adCursosExtra" class="form-control" style="margin-top:4px" placeholder="Otro curso (opcional). Ej: 4° B (Tarde)"></div>';
+  el.innerHTML = html;
+}
+function _cursosSeleccionados() {
+  var l = [];
+  document.querySelectorAll(".adCursoChk:checked").forEach(function(c) { l.push(c.value); });
+  var extra = (document.getElementById("adCursosExtra") || {}).value || "";
+  extra.split(/\s*,\s*/).forEach(function(x) { x = x.trim(); if (x) l.push(x); });
+  return l.join(", ");
+}
+function recalcularCursosEdicion() {
+  var el = document.getElementById("eaCursos"); if (!el) return;
+  var f = v("eaFecha"), h = v("eaFechaHasta") || f;
+  el.value = cursosDeDocente(v("eaNombre"), f, h).map(function(x) { return x.etiqueta; }).join(", ");
+  if (!el.value) toast("No encontré a este docente en los horarios cargados");
 }
 
 function calcularImpactoAusencia(nombreDocente, fecha) {
@@ -4743,7 +4831,7 @@ function abrirModalAusenciaDocente() {
       '<div class="form-group"><label class="form-label">Fecha desde *</label>' +
         '<input id="adFecha" type="date" class="form-control" value="'+fechaHoy()+'" onchange="actualizarHasta();previsualizarImpacto()"></div>' +
       '<div class="form-group"><label class="form-label">Fecha hasta *</label>' +
-        '<input id="adFechaHasta" type="date" class="form-control" value="'+fechaHoy()+'" onchange="calcularDiasAusencia()"></div>' +
+        '<input id="adFechaHasta" type="date" class="form-control" value="'+fechaHoy()+'" onchange="calcularDiasAusencia();previsualizarImpacto()"></div>' +
     '</div>' +
     '<div id="adDiasInfo" style="margin-bottom:12px;font-size:13px;color:var(--text-light)">1 día</div>' +
     '<div id="adImpacto" style="margin-bottom:12px"></div>' +
@@ -4822,6 +4910,7 @@ function registrarAusenciaDocenteSubmit() {
     docente_nombre:  nombre,
     motivo:          motivo,
     reemplazante:    v("adReemplazante"),
+    cursos:          _cursosSeleccionados(),
     movimiento:      movimiento
   }, function(res) {
     if (res.ok) {
@@ -6229,6 +6318,7 @@ function callBackend(accion, data, callback) {
         var o = por[a.docente_nombre] = por[a.docente_nombre] || { dias: 0, motivos: {}, reemp: {} };
         o.dias += diasEnPeriodo(a, per.desde, per.hasta);
         o.motivos[a.motivo] = true; if (a.reemplazante) o.reemp[a.reemplazante] = true;
+        (o.aus = o.aus || []).push(a);
       });
       var nombres = Object.keys(por).sort(function (a, b) { return por[b].dias - por[a].dias; });
       var tot = nombres.reduce(function (s, n) { return s + por[n].dias; }, 0);
@@ -6237,7 +6327,8 @@ function callBackend(accion, data, callback) {
       addBot("👨‍🏫 <b>Ausencias docentes — " + esc(per.label) + "</b><br>" + nombres.length + " docente(s) · " + tot + " día(s) en total <small>(días corridos)</small>" +
         "<div class='l'>" + nombres.slice(0, 15).map(function (n) {
           var o = por[n];
-          return "<div><b>" + esc(n) + "</b> — " + o.dias + " día(s)<br><small>" + esc(Object.keys(o.motivos).join(", ")) +
+          var cur = (typeof cursosUnion === "function") ? cursosUnion(o.aus || []) : [];
+          return "<div><b>" + esc(n) + "</b> — " + o.dias + " día(s)" + (cur.length ? "<br><small>📚 " + esc(cur.join(" · ")) + "</small>" : "") + "<br><small>" + esc(Object.keys(o.motivos).join(", ")) +
             (Object.keys(o.reemp).length ? " · Reemplaza: " + esc(Object.keys(o.reemp).join(", ")) : "") + "</small></div>";
         }).join("") + "</div>" + (nombres.length > 15 ? "<small>…y " + (nombres.length - 15) + " más (están en el Excel).</small>" : ""),
         "carpeta", acc);
