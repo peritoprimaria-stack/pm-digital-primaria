@@ -170,6 +170,10 @@ table.data-table{width:100%;border-collapse:collapse;font-size:13px}
 .calif-input:focus{outline:none;border-color:var(--primary)}
 
 /* ── MODAL ────────────────────────────────────────────── */
+.ag-card{padding:0;overflow:hidden}.ag-head{display:flex;align-items:center;padding:12px 14px;border-bottom:2px solid #FFCDD2;color:#B71C1C}
+.ag-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:500;display:none;align-items:center;justify-content:center;padding:16px}.ag-overlay.show{display:flex}
+.ag-modal{position:relative;background:#fff;border-radius:12px;width:100%;max-height:90vh;overflow-y:auto;padding:20px}.ag-x{position:absolute;right:12px;top:10px;background:none;border:none;font-size:20px;cursor:pointer}
+#agenda-calendario>div{min-width:0}
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:500;display:none;align-items:center;justify-content:center;padding:16px}
 .modal-overlay.open{display:flex}
 .modal{background:#fff;border-radius:12px;width:100%;max-width:600px;max-height:90vh;overflow-y:auto;box-shadow:0 8px 32px rgba(0,0,0,.2)}
@@ -413,7 +417,7 @@ function verificarUsuarioBackend(email) {
     } else {
       firebase.auth().signOut();
       mostrarLogin();
-      mostrarError("Tu cuenta no tiene acceso al sistema. Contactá al director.");
+      mostrarError(res.error || "Tu cuenta no tiene acceso al sistema. Contactá al director.");
     }
   });
 }
@@ -815,6 +819,785 @@ function mostrarApp() {
   if (window.moreIniciar) moreIniciar();
 }
 
+// ════════ AGENDA DIRECTIVA POR EJES — código de la pantalla (JavaScript del index.html) ════════
+// Pegar dentro del <script> principal del index.html de primaria. Ver las instrucciones (archivo .md).
+
+let agendaCargada = false;
+let agendaMesActual = new Date().getMonth() + 1;
+let agendaAnioActual = new Date().getFullYear();
+let agendaVerTodos = true; // por defecto ve todos
+
+// ── Ejes del Plan de Supervisión (las tres dimensiones) ──────────────────────
+const AGENDA_EJES = {
+  'Institucional':   { color:'#e3f2fd', borde:'#1565c0', desc:'Organización, registros, documentación y gestión con inspección' },
+  'Curricular':      { color:'#e8f5e9', borde:'#2e7d32', desc:'Enseñanza, planificación, evaluación y acompañamiento pedagógico' },
+  'Político-Social': { color:'#fce4ec', borde:'#ad1457', desc:'Familias, estudiantes, convivencia y vínculo con la comunidad' }
+};
+// La lista de actividades NO está en el código: se edita desde ⚙️ Actividades y se guarda en la hoja Agenda_Tipos.
+const AGENDA_TIPOS_POR_EJE = { 'Institucional': [], 'Curricular': [], 'Político-Social': [] };   // solo activas (lo que se ofrece al cargar)
+const AGENDA_EJE_POR_TIPO = {};    // todas (activas o no): sirve para clasificar eventos viejos
+const AGENDA_TIPO_CORTO = {};      // nombre corto para el calendario
+let AGENDA_TIPOS_CONFIG = [];      // lista completa [{eje, tipo, corto, activo}] en el orden de la hoja
+let AGENDA_TIPOS = ['Otro'];
+let agendaConfigLista = false, agendaConfigIntentos = 0;   // la lista se carga la primera vez que se muestra la agenda
+function agendaAplicarConfig(lista) {
+  agendaConfigLista = true;
+  Object.keys(AGENDA_TIPOS_POR_EJE).forEach(e => { AGENDA_TIPOS_POR_EJE[e] = []; });
+  Object.keys(AGENDA_EJE_POR_TIPO).forEach(k => { delete AGENDA_EJE_POR_TIPO[k]; });
+  Object.keys(AGENDA_TIPO_CORTO).forEach(k => { delete AGENDA_TIPO_CORTO[k]; });
+  AGENDA_TIPOS_CONFIG = (lista || []).slice();
+  AGENDA_TIPOS_CONFIG.forEach(x => {
+    AGENDA_EJE_POR_TIPO[x.tipo] = x.eje;
+    if (x.corto) AGENDA_TIPO_CORTO[x.tipo] = x.corto;
+    if (x.activo && AGENDA_TIPOS_POR_EJE[x.eje]) AGENDA_TIPOS_POR_EJE[x.eje].push(x.tipo);
+  });
+  AGENDA_TIPOS = [].concat(...Object.values(AGENDA_TIPOS_POR_EJE), ['Otro']);
+}
+function agendaCargarConfig() {
+  return agendaCall({ accion: 'obtenerTiposAgenda' })
+    .then(res => { if (res && res.ok) agendaAplicarConfig(res.tipos); return res; })
+    .catch(() => ({ ok: false }));
+}
+let agendaFiltroEje = 'todos';
+
+// Nombre corto para las celdas del calendario: el de la actividad (AGENDA_TIPO_CORTO); si es "Otro", las primeras palabras de su descripción
+function agendaEtiqueta(ev) {
+  if (AGENDA_TIPO_CORTO[ev.tipo]) return AGENDA_TIPO_CORTO[ev.tipo];
+  const d = String(ev.descripcion || '').trim();
+  return d ? d.split(/\s+/).slice(0, 3).join(' ') : String(ev.tipo || 'Otro');
+}
+
+// Eje de un evento: el guardado; si es un evento viejo sin eje, el que corresponde a su tipo
+function agendaEjeDeEvento(ev) { return (ev && AGENDA_EJES[ev.eje]) ? ev.eje : ((ev && AGENDA_EJE_POR_TIPO[ev.tipo]) || 'Institucional'); }
+function agendaColorEv(ev) { return AGENDA_EJES[agendaEjeDeEvento(ev)].color; }
+function agendaBordeEv(ev) { return AGENDA_EJES[agendaEjeDeEvento(ev)].borde; }
+let agendaEventos = [], agendaEditId = null;
+function agendaCall(params) { return new Promise(ok => callBackend(params.accion, params, ok)); }
+function mostrarToast(msg) { toast(String(msg)); }
+function agendaYo() { return APP.usuario.email; }
+function agendaEscuela() { return (APP.config && APP.config.NOMBRE_ESCUELA) || 'Colegio Perito Moreno'; }
+function agendaMembrete() {
+  const c = APP.config || {};
+  return [c.CUE ? 'CUE: ' + c.CUE : '', c.DISTRITO ? 'Distrito: ' + c.DISTRITO : '', c.DOMICILIO_ESCUELA || ''].filter(Boolean).join(' | ');
+}
+function renderPaginaAgenda() {
+  agendaConfigIntentos = 0;
+  document.getElementById('pageContent').innerHTML = '';
+  crearSeccionAgenda();
+  document.getElementById('agenda-filtro-eje').value = agendaFiltroEje;
+  document.getElementById('agenda-filtro-usuario').value = agendaVerTodos ? 'todos' : 'mio';
+  renderizarAgenda();
+}
+
+// Crea el HTML de la sección si no existe
+function crearSeccionAgenda() {
+  if (document.getElementById('sec-agenda')) return;
+  const ejesOptions = Object.keys(AGENDA_EJES).map(e => `<option value="${e}">${e}</option>`).join('');
+
+  const secHtml = `
+<div id="sec-agenda">
+  <div class="card ag-card" style="margin-bottom:16px">
+    <div class="ag-head" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <h3>📓 Agenda Directiva</h3>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn btn-sm" onclick="agendaMes(-1)" style="background:#FFEBEE;border:1px solid #FFCDD2;color:#B71C1C;font-weight:700;font-size:16px;padding:4px 12px">◀</button>
+        <span id="agenda-mes-label" style="font-weight:700;font-size:14px;color:#1a1a1a;min-width:140px;text-align:center"></span>
+        <button class="btn btn-sm" onclick="agendaMes(1)" style="background:#FFEBEE;border:1px solid #FFCDD2;color:#B71C1C;font-weight:700;font-size:16px;padding:4px 12px">▶</button>
+        <select id="agenda-filtro-usuario" class="btn btn-sm" style="background:#fff;border:1px solid #FFCDD2;color:#1a1a1a" onchange="agendaFiltrarUsuario(this.value)">
+          <option value="todos">Ver todos</option>
+          <option value="mio">Solo mis eventos</option>
+        </select>
+        <select id="agenda-filtro-eje" class="btn btn-sm" style="background:#fff;border:1px solid #FFCDD2;color:#1a1a1a" onchange="agendaFiltrarEje(this.value)">
+          <option value="todos">Todos los ejes</option>${ejesOptions}
+        </select>
+        <button class="btn btn-sm" style="background:#FFEBEE;border:1px solid #FFCDD2;color:#B71C1C" onclick="abrirGestionTipos()" title="Agregar, renombrar o desactivar las actividades de cada eje">⚙️ Actividades</button>
+        <button class="btn btn-primary btn-sm" onclick="abrirFormAgenda()">+ Nuevo Evento</button>
+        <button class="btn btn-sm" style="background:#FFEBEE;border:1px solid #FFCDD2;color:#B71C1C" onclick="imprimirAgenda()">🖨️ PDF / Imprimir</button>
+      </div>
+    </div>
+    <div class="ag-body" style="padding:12px">
+      <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:3px;margin-bottom:4px">
+        <div style="text-align:center;font-size:10px;font-weight:700;color:#aaa;padding:4px">Dom</div>
+        <div style="text-align:center;font-size:10px;font-weight:700;color:#B71C1C;padding:4px">Lun</div>
+        <div style="text-align:center;font-size:10px;font-weight:700;color:#B71C1C;padding:4px">Mar</div>
+        <div style="text-align:center;font-size:10px;font-weight:700;color:#B71C1C;padding:4px">Mié</div>
+        <div style="text-align:center;font-size:10px;font-weight:700;color:#B71C1C;padding:4px">Jue</div>
+        <div style="text-align:center;font-size:10px;font-weight:700;color:#B71C1C;padding:4px">Vie</div>
+        <div style="text-align:center;font-size:10px;font-weight:700;color:#aaa;padding:4px">Sáb</div>
+      </div>
+      <div id="agenda-calendario" style="display:grid;grid-template-columns:repeat(7,1fr);gap:3px"></div>
+    </div>
+  </div>
+  <div class="card ag-card" style="margin-bottom:16px">
+    <div class="ag-head"><h3>🧭 Ejes del Plan de Supervisión · resumen del mes</h3></div>
+    <div class="ag-body" id="agenda-resumen-ejes" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;padding:12px 14px"></div>
+  </div>
+  <div class="card ag-card">
+    <div class="ag-head"><h3>📋 Eventos del Mes</h3></div>
+    <div class="ag-body" id="agenda-lista-mes" style="padding:10px 14px">
+      <p style="color:#aaa;font-size:13px">Cargando...</p>
+    </div>
+  </div>
+</div>`;
+
+  const modalHtml = `
+<div class="ag-overlay" id="modal-agenda-overlay">
+  <div class="ag-modal" id="modal-agenda" style="max-width:520px">
+    <button class="ag-x" onclick="cerrarFormAgenda()">✕</button>
+    <h2 style="font-family:'Outfit',sans-serif;font-size:16px;font-weight:700;color:#1a1a1a;margin-bottom:16px"><span id="ag-titulo">📓 Registrar Evento en Agenda</span></h2>
+    <div style="display:flex;flex-direction:column;gap:12px">
+      <div class="form-group">
+        <label>Fecha</label>
+        <input type="date" id="ag-fecha" style="font-size:14px">
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div class="form-group">
+          <label>Hora inicio (opcional)</label>
+          <input type="time" id="ag-hora-inicio" style="font-size:14px">
+        </div>
+        <div class="form-group">
+          <label>Hora fin (opcional)</label>
+          <input type="time" id="ag-hora-fin" style="font-size:14px">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Eje del Plan de Supervisión</label>
+        <select id="ag-eje" style="font-size:14px" onchange="agendaActualizarTipos()">${ejesOptions}</select>
+        <div id="ag-eje-desc" style="font-size:11px;color:#888;margin-top:4px"></div>
+      </div>
+      <div class="form-group">
+        <label>Tipo de actividad</label>
+        <select id="ag-tipo" style="font-size:14px"></select>
+      </div>
+      <div class="form-group">
+        <label>Ciclo / grado (opcional)</label>
+        <select id="ag-ciclo" style="font-size:14px"><option value="">—</option>${['Primer ciclo','Segundo ciclo','Toda la primaria','1°','2°','3°','4°','5°','6°'].map(c => `<option>${c}</option>`).join('')}</select>
+      </div>
+      <div class="form-group">
+        <label>Descripción / Detalle</label>
+        <textarea id="ag-descripcion" rows="3" style="font-size:14px;width:100%;padding:10px;border:1px solid #e0d0d0;border-radius:8px;font-family:'Outfit',sans-serif;resize:vertical" placeholder="Detallá aquí de qué se trata la actividad..."></textarea>
+      </div>
+      <div id="ag-feedback" style="display:none;padding:8px 12px;border-radius:8px;font-size:13px"></div>
+      <button class="btn btn-primary" id="ag-btn-guardar" onclick="guardarEventoAgenda()">Guardar Evento</button>
+    </div>
+  </div>
+</div>`;
+
+  // Insertar sección dentro del main-content, antes del toast
+  const mainContent = document.getElementById('pageContent');
+  if (mainContent) {
+    mainContent.insertAdjacentHTML('beforeend', secHtml);
+  }
+  if (document.getElementById('modal-agenda-overlay')) { agendaRenderResumen([]); return; }
+  // Insertar modal en el body
+  document.body.insertAdjacentHTML('beforeend', modalHtml);
+  document.body.insertAdjacentHTML('beforeend', `
+<div class="ag-overlay" id="modal-tipos-overlay">
+  <div class="ag-modal" id="modal-tipos" style="max-width:660px;max-height:88vh;overflow:auto">
+    <button class="ag-x" onclick="cerrarGestionTipos()">✕</button>
+    <h2 style="font-family:'Outfit',sans-serif;font-size:16px;font-weight:700;color:#1a1a1a;margin-bottom:10px">⚙️ Actividades de la Agenda</h2>
+    <div id="tipos-contenido"></div>
+  </div>
+</div>`);
+  agendaActualizarTipos();
+  agendaRenderResumen([]);
+
+  // Listener para cerrar modal al click fuera
+  document.getElementById('modal-agenda-overlay').addEventListener('click', function(e) {
+    if (e.target === this) cerrarFormAgenda();
+  });
+}
+
+function agendaMes(delta) {
+  agendaMesActual += delta;
+  if (agendaMesActual > 12) { agendaMesActual = 1; agendaAnioActual++; }
+  if (agendaMesActual < 1)  { agendaMesActual = 12; agendaAnioActual--; }
+  renderizarAgenda();
+}
+
+function agendaFiltrarUsuario(val) {
+  agendaVerTodos = (val === 'todos');
+  renderizarAgenda();
+}
+
+// ── Gestión de actividades por eje (sin tocar el código) ─────────────────────
+let _tipoEditandoIdx = -1;
+function abrirGestionTipos() {
+  _tipoEditandoIdx = -1;
+  agendaCargarConfig().then(res => {
+    if (!res || !res.ok) { mostrarToast('No se pudo cargar la lista de actividades', false); return; }
+    renderGestionTipos();
+    document.getElementById('modal-tipos-overlay').classList.add('show');
+  });
+}
+function cerrarGestionTipos() {
+  document.getElementById('modal-tipos-overlay').classList.remove('show');
+  _tipoEditandoIdx = -1;
+}
+function renderGestionTipos(msg, ok) {
+  const cont = document.getElementById('tipos-contenido');
+  if (!cont) return;
+  const ejes = Object.keys(AGENDA_EJES);
+  const entrada = 'font-size:13px;padding:6px 8px;border:1px solid #ccc;border-radius:6px;box-sizing:border-box';
+  let html = `<p style="font-size:12px;color:#666;line-height:1.5;margin:0 0 12px">Agregá, renombrá o desactivá las actividades de cada eje.
+    Una actividad <b>desactivada</b> deja de ofrecerse al cargar eventos, pero los eventos ya cargados no se pierden.
+    Al <b>renombrar</b> una actividad se actualizan también los eventos ya cargados. Al <b>pasarla de eje</b>, los eventos ya cargados conservan el eje con el que se guardaron.</p>`;
+  if (msg) html += `<div style="font-size:12px;padding:8px 12px;border-radius:8px;margin-bottom:12px;${ok ? 'background:#e8f5e9;border:1px solid #a5d6a7;color:#1b5e20' : 'background:#ffebee;border:1px solid #ef9a9a;color:#b71c1c'}">${_escHtml(msg)}</div>`;
+  ejes.forEach((eje, ei) => {
+    const c = AGENDA_EJES[eje];
+    const items = AGENDA_TIPOS_CONFIG.map((x, i) => ({ x, i })).filter(o => o.x.eje === eje);
+    html += `<div style="margin-bottom:18px">
+      <div style="background:${c.color};border-left:6px solid ${c.borde};border-radius:6px;padding:7px 12px;display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+        <span style="font-size:13px;font-weight:700;color:#1a1a1a">${_escHtml(eje)}</span>
+        <span style="font-size:11px;color:#555">${items.filter(o => o.x.activo).length} activas</span>
+      </div>`;
+    items.forEach(({ x, i }) => {
+      if (i === _tipoEditandoIdx) {
+        html += `<div style="border:1px solid ${c.borde};border-radius:8px;padding:10px;margin-bottom:6px;background:#fafafa;display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <input id="tp-ed-nombre" value="${_escHtml(x.tipo)}" maxlength="100" style="${entrada};grid-column:1/3" placeholder="Nombre de la actividad">
+          <input id="tp-ed-corto" value="${_escHtml(x.corto || '')}" maxlength="20" style="${entrada}" placeholder="Nombre corto (calendario)">
+          <select id="tp-ed-eje" style="${entrada}">${ejes.map(e => `<option value="${_escHtml(e)}"${e === x.eje ? ' selected' : ''}>${_escHtml(e)}</option>`).join('')}</select>
+          <div style="grid-column:1/3;display:flex;gap:8px;justify-content:flex-end">
+            <button class="btn btn-sm" onclick="tipoAgendaCancelar()">Cancelar</button>
+            <button class="btn btn-primary btn-sm" onclick="tipoAgendaGuardar(${i})">Guardar</button>
+          </div></div>`;
+      } else {
+        html += `<div style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-bottom:1px solid #eee;${x.activo ? '' : 'opacity:.55'}">
+          <span style="flex:1;font-size:13px;color:#1a1a1a">${_escHtml(x.tipo)}${x.activo ? '' : ' <i style="font-size:11px;color:#999">(desactivada)</i>'}</span>
+          <span style="font-size:10px;padding:2px 8px;border-radius:10px;background:${c.color};border:1px solid ${c.borde};color:#333;white-space:nowrap">${_escHtml(x.corto || '—')}</span>
+          <button class="btn btn-sm" onclick="tipoAgendaEditar(${i})">Editar</button>
+          <button class="btn btn-sm" onclick="tipoAgendaEstado(${i}, ${x.activo ? 'false' : 'true'})">${x.activo ? 'Desactivar' : 'Reactivar'}</button>
+        </div>`;
+      }
+    });
+    html += `<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
+        <input id="tp-nuevo-${ei}" maxlength="100" placeholder="Nueva actividad en ${_escHtml(eje)}" style="${entrada};flex:2;min-width:160px">
+        <input id="tp-corto-${ei}" maxlength="20" placeholder="Nombre corto" style="${entrada};flex:1;min-width:100px">
+        <button class="btn btn-primary btn-sm" onclick="tipoAgendaAgregar(${ei})">+ Agregar</button>
+      </div></div>`;
+  });
+  cont.innerHTML = html;
+}
+// Después de cada cambio: recarga la lista, actualiza el formulario y vuelve a mostrar la ventana
+function _tiposRefrescar(msg, ok, recargarEventos) {
+  return agendaCargarConfig().then(() => {
+    _tipoEditandoIdx = -1;
+    agendaActualizarTipos(document.getElementById('ag-tipo') ? document.getElementById('ag-tipo').value : undefined);
+    renderGestionTipos(msg, ok);
+    if (recargarEventos) renderizarAgenda();
+  });
+}
+function tipoAgendaAgregar(ei) {
+  const eje = Object.keys(AGENDA_EJES)[ei];
+  const tipo = (document.getElementById('tp-nuevo-' + ei).value || '').trim();
+  const corto = (document.getElementById('tp-corto-' + ei).value || '').trim();
+  if (!tipo) { renderGestionTipos('Escribí el nombre de la actividad.', false); return; }
+  agendaCall({ accion: 'agendaTipoAgregar', eje: eje, tipo: tipo, corto: corto }).then(res => {
+    if (res && res.ok) _tiposRefrescar('Actividad agregada en ' + eje + '.', true);
+    else renderGestionTipos((res && res.error) || 'No se pudo agregar.', false);
+  }).catch(() => renderGestionTipos('Error de conexión.', false));
+}
+function tipoAgendaEditar(i) { _tipoEditandoIdx = i; renderGestionTipos(); }
+function tipoAgendaCancelar() { _tipoEditandoIdx = -1; renderGestionTipos(); }
+function tipoAgendaGuardar(i) {
+  const x = AGENDA_TIPOS_CONFIG[i]; if (!x) return;
+  const nuevo = (document.getElementById('tp-ed-nombre').value || '').trim();
+  agendaCall({
+    accion: 'agendaTipoEditar', tipoActual: x.tipo, tipoNuevo: nuevo,
+    eje: document.getElementById('tp-ed-eje').value, corto: (document.getElementById('tp-ed-corto').value || '').trim()
+  }).then(res => {
+    if (res && res.ok) {
+      const n = res.eventosActualizados || 0;
+      _tiposRefrescar('Cambios guardados.' + (n ? ' Se actualizaron ' + n + ' evento' + (n !== 1 ? 's' : '') + ' ya cargado' + (n !== 1 ? 's' : '') + '.' : ''), true, n > 0);
+    } else renderGestionTipos((res && res.error) || 'No se pudo guardar.', false);
+  }).catch(() => renderGestionTipos('Error de conexión.', false));
+}
+function tipoAgendaEstado(i, activo) {
+  const x = AGENDA_TIPOS_CONFIG[i]; if (!x) return;
+  agendaCall({ accion: 'agendaTipoEstado', tipo: x.tipo, activo: activo ? 'true' : 'false' }).then(res => {
+    if (res && res.ok) _tiposRefrescar(activo ? 'Actividad reactivada.' : 'Actividad desactivada. Los eventos ya cargados no cambian.', true);
+    else renderGestionTipos((res && res.error) || 'No se pudo cambiar.', false);
+  }).catch(() => renderGestionTipos('Error de conexión.', false));
+}
+
+// Carga en "Tipo de actividad" solo los tipos del eje elegido (más "Otro")
+function agendaActualizarTipos(tipoSel) {
+  const ejeSel = document.getElementById('ag-eje'), sel = document.getElementById('ag-tipo');
+  if (!ejeSel || !sel) return;
+  const eje = AGENDA_EJES[ejeSel.value] ? ejeSel.value : Object.keys(AGENDA_EJES)[0];
+  const tipos = (AGENDA_TIPOS_POR_EJE[eje] || []).concat(['Otro']);
+  sel.innerHTML = tipos.map(tp => `<option value="${_escHtml(tp)}">${_escHtml(tp)}</option>`).join('');
+  if (tipoSel && tipos.indexOf(tipoSel) !== -1) sel.value = tipoSel;
+  const d = document.getElementById('ag-eje-desc'); if (d) d.textContent = AGENDA_EJES[eje].desc;
+}
+
+function agendaFiltrarEje(val) {
+  agendaFiltroEje = AGENDA_EJES[val] ? val : 'todos';
+  const s = document.getElementById('agenda-filtro-eje'); if (s) s.value = agendaFiltroEje;
+  renderizarAgenda();
+}
+
+// Tarjetas del mes: cuántas actividades hubo en cada eje (un clic filtra el calendario por ese eje)
+function agendaRenderResumen(eventos) {
+  const cont = document.getElementById('agenda-resumen-ejes');
+  if (!cont) return;
+  const cuenta = {}; Object.keys(AGENDA_EJES).forEach(e => { cuenta[e] = 0; });
+  eventos.forEach(ev => { cuenta[agendaEjeDeEvento(ev)]++; });
+  cont.innerHTML = Object.keys(AGENDA_EJES).map(e => {
+    const c = AGENDA_EJES[e], n = cuenta[e], activo = agendaFiltroEje === e;
+    return `<div onclick="agendaFiltrarEje('${activo ? 'todos' : e}')" style="cursor:pointer;background:${c.color};border:${activo ? '2px' : '1px'} solid ${c.borde};border-left:6px solid ${c.borde};border-radius:10px;padding:10px 12px">
+      <div style="display:flex;justify-content:space-between;align-items:baseline"><span style="font-size:13px;font-weight:700;color:#1a1a1a">${_escHtml(e)}</span><span style="font-size:20px;font-weight:800;color:${c.borde}">${n}</span></div>
+      <div style="font-size:11px;color:#555;margin-top:3px;line-height:1.4">${_escHtml(c.desc)}</div>
+      ${n === 0 ? '<div style="font-size:11px;color:#b26a00;margin-top:5px;font-weight:600">Sin actividades este mes</div>' : ''}
+    </div>`;
+  }).join('');
+}
+
+function renderizarAgenda() {
+  if (!agendaConfigLista && agendaConfigIntentos < 2) {   // primera vez (o reintento si falló): cargar las actividades y volver
+    agendaConfigIntentos++;
+    agendaCargarConfig().then(() => { agendaActualizarTipos(); renderizarAgenda(); });
+    return;
+  }
+  const NOMBRES_MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio',
+                          'Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+  const lbl = document.getElementById('agenda-mes-label');
+  if (lbl) lbl.textContent = NOMBRES_MESES[agendaMesActual-1] + ' ' + agendaAnioActual;
+
+  agendaCall({
+    accion: 'obtenerEventosAgenda',
+    usuario: agendaYo(),
+    mes: agendaMesActual,
+    anio: agendaAnioActual,
+    verTodos: agendaVerTodos
+  }).then(res => {
+    if (!res || !res.ok) return;
+    agendaEventos = res.eventos;
+    agendaRenderResumen(res.eventos);   // el resumen cuenta todo el mes; el calendario y la lista respetan el filtro de eje
+    const evs = agendaFiltroEje === 'todos' ? res.eventos : res.eventos.filter(ev => agendaEjeDeEvento(ev) === agendaFiltroEje);
+    renderCalendarioAgenda(evs);
+    renderListaAgenda(evs);
+  }).catch(e => console.error('Error cargarAgenda', e));
+}
+
+function renderCalendarioAgenda(eventos) {
+  const cal = document.getElementById('agenda-calendario');
+  if (!cal) return;
+  const hoy = new Date();
+  const diaHoy = hoy.getDate(), mesHoy = hoy.getMonth()+1, anioHoy = hoy.getFullYear();
+
+  const primerDia = new Date(agendaAnioActual, agendaMesActual-1, 1).getDay();
+  const diasEnMes = new Date(agendaAnioActual, agendaMesActual, 0).getDate();
+
+  // Indexar eventos por día
+  const eventosPorDia = {};
+  eventos.forEach(ev => {
+    const p = String(ev.fecha||'').split('/');
+    if (p.length===3) {
+      const d = parseInt(p[0]);
+      if (!eventosPorDia[d]) eventosPorDia[d] = [];
+      eventosPorDia[d].push(ev);
+    }
+  });
+
+  let html = '';
+  // Celdas vacías antes del primer día
+  for (let i = 0; i < primerDia; i++) {
+    html += '<div style="min-height:70px;background:#fafafa;border-radius:6px;border:1px solid #f0f0f0"></div>';
+  }
+  for (let d = 1; d <= diasEnMes; d++) {
+    const esHoy = (d===diaHoy && agendaMesActual===mesHoy && agendaAnioActual===anioHoy);
+    const evsDia = eventosPorDia[d] || [];
+    const borde = esHoy ? '2px solid #B71C1C' : '1px solid #e0d0d0';
+    const bg = esHoy ? 'rgba(183,28,28,.07)' : '#fff';
+    let evHtml = '';
+    evsDia.slice(0,3).forEach(ev => {
+      const color = agendaColorEv(ev);
+      const hora = ev.horaInicio ? ` ${ev.horaInicio}` : '';
+      const owner = ev.usuario === agendaYo() ? '•' : '○';
+      evHtml += `<div style="font-size:9px;padding:2px 4px;border-radius:3px;background:${color};margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;border:1px solid #ddd;border-left:3px solid ${agendaBordeEv(ev)}" title="${_escHtml(agendaEjeDeEvento(ev))} · ${_escHtml(ev.tipo)}: ${_escHtml(ev.descripcion)}" onclick="event.stopPropagation();verDetalleEventoAgenda('${_escHtml(ev.id)}')">${owner}${_escHtml(hora)} ${_escHtml(agendaEtiqueta(ev))}</div>`;
+    });
+    if (evsDia.length > 3) evHtml += `<div style="font-size:9px;color:#B71C1C;font-weight:700">+${evsDia.length-3} más</div>`;
+    html += `<div style="min-height:70px;background:${bg};border-radius:6px;border:${borde};padding:5px;cursor:default" onclick="abrirFormAgendaFecha('${d.toString().padStart(2,'0')}/${agendaMesActual.toString().padStart(2,'0')}/${agendaAnioActual}')">
+      <div style="font-size:11px;font-weight:700;color:${esHoy?'#B71C1C':'#1a1a1a'}">${d}</div>
+      ${evHtml}
+    </div>`;
+  }
+  cal.innerHTML = html;
+}
+
+function renderListaAgenda(eventos) {
+  const lista = document.getElementById('agenda-lista-mes');
+  if (!lista) return;
+  if (!eventos.length) {
+    lista.innerHTML = '<p style="color:#aaa;font-size:13px;padding:8px 0">No hay eventos registrados para este período.</p>';
+    return;
+  }
+  const COLORES_ROL = { representante_legal:'#fce4ec', director:'#e3f2fd', vicedirector:'#e8f5e9', secretario:'#fff3e0', secretary:'#fff3e0', legal:'#fce4ec' };
+  let html = '';
+  let fechaAnterior = '';
+  eventos.forEach(ev => {
+    if (ev.fecha !== fechaAnterior) {
+      if (fechaAnterior) html += '</div>';
+      html += `<div style="margin-bottom:12px"><div style="font-size:12px;font-weight:700;color:#B71C1C;border-bottom:1px solid #FFEBEE;padding-bottom:4px;margin-bottom:6px">📅 ${ev.fecha}</div><div>`;
+      fechaAnterior = ev.fecha;
+    }
+    const color = agendaColorEv(ev);
+    const colorRol = COLORES_ROL[ev.rolUsuario] || '#f5f5f5';
+    const esMio = ev.usuario === agendaYo();
+    const hora = ev.horaInicio ? `⏰ ${ev.horaInicio}${ev.horaFin ? ' – ' + ev.horaFin : ''}` : '';
+    html += `<div style="background:${color};border:1px solid #e0e0e0;border-left:5px solid ${agendaBordeEv(ev)};border-radius:10px;padding:10px 12px;margin-bottom:6px;display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
+      <div style="flex:1">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+          <span style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:12px;background:#fff;border:1px solid ${agendaBordeEv(ev)};color:${agendaBordeEv(ev)}">${_escHtml(agendaEjeDeEvento(ev))}</span>
+          <span style="font-size:12px;font-weight:700;color:#1a1a1a">${_escHtml(ev.tipo)}</span>
+          <span style="font-size:10px;padding:2px 8px;border-radius:12px;background:${colorRol};border:1px solid #ddd;color:#333">${_escHtml(ev.nombreUsuario||ev.rolUsuario)}</span>
+          ${hora ? `<span style="font-size:11px;color:#555">${hora}</span>` : ''}
+          ${ev.ciclo ? `<span style="font-size:11px;color:#555">🎓 ${_escHtml(ev.ciclo)}</span>` : ''}
+        </div>
+        ${ev.descripcion ? `<div style="font-size:12px;color:#555;line-height:1.5">${_escHtml(ev.descripcion)}</div>` : ''}
+      </div>
+      ${esMio ? `<button onclick="verDetalleEventoAgenda('${_escHtml(ev.id)}')" title="Editar" style="background:none;border:none;cursor:pointer;font-size:14px">✏️</button><button onclick="eliminarEventoAgenda('${_escHtml(ev.id)}')" title="Eliminar" style="background:none;border:none;cursor:pointer;font-size:14px;color:#aaa;flex-shrink:0">🗑️</button>` : ''}
+    </div>`;
+  });
+  if (fechaAnterior) html += '</div></div>';
+  lista.innerHTML = html;
+}
+
+function agendaPrepararForm(ev, fechaISO) {
+  agendaEditId = ev ? ev.id : null;
+  const val = (id, v) => { document.getElementById(id).value = v; };
+  val('ag-fecha', fechaISO);
+  val('ag-hora-inicio', ev ? ev.horaInicio : ''); val('ag-hora-fin', ev ? ev.horaFin : '');
+  val('ag-descripcion', ev ? ev.descripcion : ''); val('ag-ciclo', ev ? ev.ciclo : '');
+  if (ev) val('ag-eje', agendaEjeDeEvento(ev));
+  agendaActualizarTipos();
+  if (ev) {
+    const sel = document.getElementById('ag-tipo');
+    if (![...sel.options].some(o => o.value === ev.tipo)) sel.add(new Option(ev.tipo, ev.tipo));   // actividad desactivada o movida
+    sel.value = ev.tipo;
+  }
+  document.getElementById('ag-titulo').textContent = ev ? '✏️ Editar Evento' : '📓 Registrar Evento en Agenda';
+  document.getElementById('ag-feedback').style.display = 'none';
+  document.getElementById('modal-agenda-overlay').classList.add('show');
+}
+function agendaISO(f) { const p = f.split('/'); return `${p[2]}-${p[1].padStart(2,'0')}-${p[0].padStart(2,'0')}`; }
+function abrirFormAgenda() {
+  const h = new Date();
+  agendaPrepararForm(null, agendaISO(`${h.getDate()}/${h.getMonth()+1}/${h.getFullYear()}`));
+}
+function abrirFormAgendaFecha(f) { agendaPrepararForm(null, agendaISO(f)); }
+
+function cerrarFormAgenda() {
+  document.getElementById('modal-agenda-overlay').classList.remove('show');
+}
+
+function guardarEventoAgenda() {
+  const fechaInput = document.getElementById('ag-fecha').value;
+  if (!fechaInput) { mostrarFeedbackAgenda('Ingresá una fecha', false); return; }
+  const [yyyy,mm,dd] = fechaInput.split('-');
+  const fechaDD = `${dd}/${mm}/${yyyy}`;
+  const tipo = document.getElementById('ag-tipo').value;
+  const desc = document.getElementById('ag-descripcion').value.trim();
+  const btn  = document.getElementById('ag-btn-guardar');
+  btn.disabled = true; btn.textContent = 'Guardando...';
+
+  agendaCall({
+    accion: agendaEditId ? 'editarEventoAgenda' : 'guardarEventoAgenda',
+    id: agendaEditId || '',
+    datos: JSON.stringify({
+      fecha: fechaDD,
+      horaInicio: document.getElementById('ag-hora-inicio').value || '',
+      horaFin:    document.getElementById('ag-hora-fin').value || '',
+      tipo: tipo,
+      eje: document.getElementById('ag-eje').value,
+      descripcion: desc,
+      ciclo: document.getElementById('ag-ciclo').value,
+      nombreUsuario: agendaYo()
+    })
+  }).then(res => {
+    btn.disabled = false; btn.textContent = 'Guardar Evento';
+    if (res && res.ok) {
+      mostrarFeedbackAgenda('✅ Evento guardado correctamente', true);
+      setTimeout(() => { cerrarFormAgenda(); renderizarAgenda(); }, 1000);
+    } else {
+      mostrarFeedbackAgenda('Error: ' + (res?.error||'desconocido'), false);
+    }
+  }).catch(e => {
+    btn.disabled = false; btn.textContent = 'Guardar Evento';
+    mostrarFeedbackAgenda('Error de conexión', false);
+  });
+}
+
+function mostrarFeedbackAgenda(msg, ok) {
+  const fb = document.getElementById('ag-feedback');
+  if (!fb) return;
+  fb.textContent = msg;
+  fb.style.display = 'block';
+  fb.style.background = ok ? 'rgba(26,158,92,.12)' : 'rgba(220,50,50,.1)';
+  fb.style.color = ok ? '#1b5e20' : '#c0392b';
+}
+
+function eliminarEventoAgenda(id) {
+  if (!confirm('¿Eliminar este evento de la agenda?')) return;
+  agendaCall({ accion: 'eliminarEventoAgenda', id: id, usuario: agendaYo() }).then(res => {
+    if (res && res.ok) { mostrarToast('Evento eliminado'); renderizarAgenda(); }
+    else mostrarToast('Error: ' + (res?.error||''), false);
+  });
+}
+
+function verDetalleEventoAgenda(id) {
+  const ev = agendaEventos.find(e => e.id === id);
+  if (ev && ev.usuario === agendaYo()) agendaPrepararForm(ev, agendaISO(ev.fecha));
+  else if (ev) toast(ev.nombreUsuario + ': ' + ev.tipo);
+}
+
+function generarGrillaCalendarioImprimible(eventos, mesNombre, logoSrc) {
+  const DIAS_SEM = ['Dom','Lun','Mar','Miér','Jue','Vier','Sáb'];
+  const primerDia = new Date(agendaAnioActual, agendaMesActual - 1, 1).getDay();
+  const diasEnMes = new Date(agendaAnioActual, agendaMesActual, 0).getDate();
+
+  const eventosPorDia = {};
+  eventos.forEach(ev => {
+    const p = String(ev.fecha || '').split('/');
+    if (p.length === 3) {
+      const d = parseInt(p[0]);
+      if (!eventosPorDia[d]) eventosPorDia[d] = [];
+      eventosPorDia[d].push(ev);
+    }
+  });
+
+  let celdas = '';
+  for (let i = 0; i < primerDia; i++) {
+    celdas += '<div style="min-height:90px;background:#fafafa;border:1px solid #eee;border-radius:5px"></div>';
+  }
+  for (let d = 1; d <= diasEnMes; d++) {
+    const evsDia = eventosPorDia[d] || [];
+    let evHtml = '';
+    evsDia.forEach(ev => {
+      const color = agendaColorEv(ev);
+      const hora = ev.horaInicio ? ` ${ev.horaInicio}` : '';
+      evHtml += `<div style="font-size:8px;padding:1px 3px;border-radius:3px;background:${color};border:1px solid #ddd;border-left:3px solid ${agendaBordeEv(ev)};margin-top:2px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis" title="${_escHtml(agendaEjeDeEvento(ev))} · ${_escHtml(ev.tipo)}: ${_escHtml(ev.descripcion||'')}">${_escHtml(hora)} ${_escHtml(agendaEtiqueta(ev))}</div>`;
+    });
+    celdas += `<div style="min-height:90px;background:#fff;border:1px solid #e0d0d0;border-radius:5px;padding:4px">
+      <div style="font-size:11px;font-weight:700;color:#1a1a1a">${d}</div>
+      ${evHtml}
+    </div>`;
+  }
+
+  const referencias = Object.keys(AGENDA_EJES).map(e => `<span style="font-size:10px;padding:3px 9px;border-radius:10px;background:${AGENDA_EJES[e].color};border:1px solid #ddd;border-left:4px solid ${AGENDA_EJES[e].borde};color:#333;margin-right:6px">${_escHtml(e)}</span>`).join('');
+
+  return `<div style="page-break-after:always;padding:0;font-family:'Arial',sans-serif;max-width:100%;margin:0 auto">
+    <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:3px solid #B71C1C;padding-bottom:14px;margin-bottom:18px">
+      <div style="display:flex;align-items:center;gap:14px">
+        ${logoSrc ? `<img src="${logoSrc}" style="width:60px;height:60px;object-fit:contain">` : ''}
+        <div>
+          <div style="font-size:11px;font-weight:700;color:#888;letter-spacing:2px;text-transform:uppercase">${_escHtml(agendaEscuela())}</div><div style="font-size:10px;color:#666">${_escHtml(agendaMembrete())}</div>
+          <div style="font-size:20px;font-weight:700;color:#1a1a1a;font-family:'Georgia',serif">Calendario de Agenda Directiva</div>
+          <div style="font-size:13px;color:#555;margin-top:2px">${mesNombre}</div>
+        </div>
+      </div>
+      <div style="text-align:right;font-size:11px;color:#aaa">
+        Generado: ${new Date().toLocaleDateString('es-AR')}<br>${new Date().toLocaleTimeString('es-AR')}
+      </div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:3px;margin-bottom:6px">
+      ${DIAS_SEM.map(d => `<div style="text-align:center;font-size:10px;font-weight:700;color:#888;text-transform:uppercase">${d}</div>`).join('')}
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:3px">${celdas}</div>
+    <div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:4px">${referencias}</div>
+  </div>`;
+}
+
+function imprimirAgenda() {
+  // Obtener todos los eventos del mes de TODOS los directivos (separado por persona)
+  agendaCall({
+    accion: 'obtenerEventosAgenda',
+    usuario: agendaYo(),
+    mes: agendaMesActual,
+    anio: agendaAnioActual,
+    verTodos: true
+  }).then(res => {
+    if (!res || !res.ok) { mostrarToast('Error al obtener datos', false); return; }
+    generarReporteImprimibleAgenda(res.eventos);
+  });
+}
+
+function generarReporteImprimibleAgenda(eventos) {
+  const NOMBRES_MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio',
+                          'Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+  const mesNombre = NOMBRES_MESES[agendaMesActual-1] + ' ' + agendaAnioActual;
+  const logoSrc = ESCUELA_LOGO_B64;
+  const EJES = Object.keys(AGENDA_EJES);
+  const ordenRoles = ['director','vicedirector','secretario','representante_legal'];
+  const ROL_LABEL = {director:'Director/a', vicedirector:'Vicedirector/a', secretary:'Secretario/a', secretario:'Secretario/a', representante_legal:'Representante Legal'};
+  const claveOrden = ev => String(ev.fecha||'').split('/').reverse().join('') + (ev.horaInicio || '00:00');
+  eventos = eventos.slice().sort((a,b) => claveOrden(a).localeCompare(claveOrden(b)));
+
+  // Agrupar por persona
+  const porUsuario = {};
+  eventos.forEach(ev => {
+    if (!porUsuario[ev.usuario]) porUsuario[ev.usuario] = { nombre: ev.nombreUsuario||ev.usuario, rol: ev.rolUsuario, eventos: [] };
+    porUsuario[ev.usuario].eventos.push(ev);
+  });
+  const usuarios = Object.values(porUsuario).sort((a,b) => {
+    const ia = ordenRoles.indexOf(a.rol); const ib = ordenRoles.indexOf(b.rol);
+    return (ia===-1?99:ia) - (ib===-1?99:ib);
+  });
+
+  const hoyTxt = new Date().toLocaleDateString('es-AR'), horaTxt = new Date().toLocaleTimeString('es-AR');
+  const cabecera = (titulo) => `
+      <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:3px solid #B71C1C;padding-bottom:14px;margin-bottom:18px">
+        <div style="display:flex;align-items:center;gap:14px">
+          ${logoSrc ? `<img src="${logoSrc}" style="width:60px;height:60px;object-fit:contain">` : ''}
+          <div>
+            <div style="font-size:11px;font-weight:700;color:#888;letter-spacing:2px;text-transform:uppercase">${_escHtml(agendaEscuela())}</div><div style="font-size:10px;color:#666">${_escHtml(agendaMembrete())}</div>
+            <div style="font-size:20px;font-weight:700;color:#1a1a1a;font-family:'Georgia',serif">${_escHtml(titulo)}</div>
+            <div style="font-size:13px;color:#555;margin-top:2px">${_escHtml(mesNombre)}</div>
+          </div>
+        </div>
+        <div style="text-align:right;font-size:11px;color:#aaa">Generado: ${hoyTxt}<br>${horaTxt}</div>
+      </div>`;
+
+  // Página 1: el calendario mensual tal como se ve en pantalla
+  let paginas = generarGrillaCalendarioImprimible(eventos, mesNombre, logoSrc);
+
+  // Una página por directivo, con sus actividades agrupadas por eje
+  usuarios.forEach((u) => {
+    const secciones = EJES.map(eje => {
+      const cfg = AGENDA_EJES[eje];
+      const evs = u.eventos.filter(ev => agendaEjeDeEvento(ev) === eje);
+      const filas = evs.map(ev => {
+        const hora = ev.horaInicio ? `${ev.horaInicio}${ev.horaFin?' – '+ev.horaFin:''}` : '';
+        return `<tr>
+          <td style="border:1px solid #ddd;padding:6px 8px;font-weight:700;color:#B71C1C;white-space:nowrap">${_escHtml(ev.fecha)}</td>
+          <td style="border:1px solid #ddd;padding:6px 8px;white-space:nowrap">${_escHtml(hora)}</td>
+          <td style="border:1px solid #ddd;padding:6px 8px;font-weight:600">${_escHtml(ev.tipo)}${ev.ciclo ? `<br><span style="font-weight:400;font-size:11px">${_escHtml(ev.ciclo)}</span>` : ''}</td>
+          <td style="border:1px solid #ddd;padding:6px 8px;font-size:12px;color:#555">${_escHtml(ev.descripcion||'')}</td>
+        </tr>`;
+      }).join('');
+      return `<div style="margin-bottom:16px">
+        <div style="background:${cfg.color};border-left:6px solid ${cfg.borde};border-radius:4px;padding:7px 12px;display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+          <span style="font-size:13px;font-weight:700;color:#1a1a1a">Eje ${_escHtml(eje)}</span>
+          <span style="font-size:11px;color:#555">${evs.length} actividad${evs.length!==1?'es':''}</span>
+        </div>
+        ${filas ? `<table style="width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed">
+          <colgroup><col style="width:13%"><col style="width:15%"><col style="width:30%"><col style="width:42%"></colgroup>
+          <thead><tr style="background:#f3f3f3">
+            <th style="padding:6px 8px;text-align:left;border:1px solid #ddd">Fecha</th>
+            <th style="padding:6px 8px;text-align:left;border:1px solid #ddd">Horario</th>
+            <th style="padding:6px 8px;text-align:left;border:1px solid #ddd">Actividad</th>
+            <th style="padding:6px 8px;text-align:left;border:1px solid #ddd">Descripción / Detalle</th>
+          </tr></thead><tbody>${filas}</tbody></table>`
+        : `<div style="font-size:12px;color:#999;padding:6px 12px;font-style:italic">Sin actividades registradas en este eje durante el mes.</div>`}
+      </div>`;
+    }).join('');
+
+    paginas += `
+    <div style="page-break-after:always;padding:0;font-family:'Arial',sans-serif;max-width:100%;margin:0 auto">
+      ${cabecera('Agenda de Gestión Directiva')}
+      <div style="background:#e3f2fd;border:1px solid #ddd;border-radius:10px;padding:12px 16px;margin-bottom:16px;display:flex;align-items:center;gap:10px">
+        <span style="font-size:28px">👤</span>
+        <div>
+          <div style="font-size:16px;font-weight:700;color:#1a1a1a">${_escHtml(u.nombre)}</div>
+          <div style="font-size:12px;color:#555;text-transform:uppercase;letter-spacing:1px">${_escHtml(ROL_LABEL[u.rol]||u.rol)}</div>
+        </div>
+      </div>
+      ${secciones}
+      <div style="margin-top:4px;font-size:11px;color:#aaa;text-align:right">Total: ${u.eventos.length} evento${u.eventos.length!==1?'s':''} registrado${u.eventos.length!==1?'s':''}</div>
+      <div style="margin-top:50px;display:flex;justify-content:flex-end">
+        <div style="text-align:center;width:200px">
+          <div style="border-top:1px solid #333;padding-top:6px;font-size:12px;color:#555">${_escHtml(u.nombre)}<br>${_escHtml(ROL_LABEL[u.rol]||u.rol)}</div>
+        </div>
+      </div>
+    </div>`;
+  });
+
+  // Última página: cobertura por eje del Plan de Supervisión
+  if (eventos.length) {
+    const total = eventos.length;
+    const encabezadosPersonas = usuarios.map(u => `<th style="padding:7px 8px;border:1px solid #7F0000;text-align:center">${_escHtml(String(u.nombre).split(' ')[0])}<br><span style="font-weight:400;font-size:9px">${_escHtml(ROL_LABEL[u.rol]||u.rol)}</span></th>`).join('');
+    const sinActividad = [];
+    const filasResumen = EJES.map(eje => {
+      const cfg = AGENDA_EJES[eje];
+      const evs = eventos.filter(ev => agendaEjeDeEvento(ev) === eje);
+      if (!evs.length) sinActividad.push(eje);
+      const pct = Math.round(evs.length * 100 / total);
+      const frecuentes = {};
+      evs.forEach(ev => { frecuentes[ev.tipo] = (frecuentes[ev.tipo] || 0) + 1; });
+      const concretos = Object.keys(frecuentes).filter(tp => tp !== 'Otro').sort((a,b) => frecuentes[b]-frecuentes[a]).slice(0,3).map(tp => `${_escHtml(tp)} (${frecuentes[tp]})`);
+      if (frecuentes['Otro']) concretos.push(`Otras actividades (${frecuentes['Otro']})`);
+      const top = concretos.join('<br>') || '—';
+      const porPersona = usuarios.map(u => `<td style="border:1px solid #ddd;padding:7px 8px;text-align:center">${u.eventos.filter(ev => agendaEjeDeEvento(ev) === eje).length}</td>`).join('');
+      return `<tr>
+        <td style="border:1px solid #ddd;padding:7px 8px;background:${cfg.color};border-left:6px solid ${cfg.borde};font-weight:700">${_escHtml(eje)}</td>
+        <td style="border:1px solid #ddd;padding:7px 8px;text-align:center;font-weight:700">${evs.length}</td>
+        <td style="border:1px solid #ddd;padding:7px 8px"><div style="background:#eee;border-radius:4px;height:10px"><div style="background:${cfg.borde};height:10px;border-radius:4px;width:${pct}%"></div></div><div style="font-size:10px;color:#666;margin-top:2px">${pct}%</div></td>
+        ${porPersona}
+        <td style="border:1px solid #ddd;padding:7px 8px;font-size:11px;color:#555">${top}</td>
+      </tr>`;
+    }).join('');
+    paginas += `
+    <div style="padding:0;font-family:'Arial',sans-serif;max-width:100%;margin:0 auto">
+      ${cabecera('Cobertura por eje del Plan de Supervisión')}
+      <table style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead><tr style="background:#B71C1C;color:#fff">
+          <th style="padding:7px 8px;border:1px solid #7F0000;text-align:left">Eje</th>
+          <th style="padding:7px 8px;border:1px solid #7F0000">Actividades</th>
+          <th style="padding:7px 8px;border:1px solid #7F0000;width:20%">Proporción</th>
+          ${encabezadosPersonas}
+          <th style="padding:7px 8px;border:1px solid #7F0000;text-align:left">Más frecuentes</th>
+        </tr></thead><tbody>${filasResumen}</tbody>
+      </table>
+      <h3 style="font-size:14px;margin:18px 0 6px">Cobertura por ciclo</h3>
+      <table style="width:100%;border-collapse:collapse;font-size:12px;text-align:center">
+        <tr><th style="border:1px solid #ddd;padding:6px">Eje</th>${['Primer ciclo','Segundo ciclo','General / sin indicar'].map(c => `<th style="border:1px solid #ddd;padding:6px">${c}</th>`).join('')}</tr>
+        ${EJES.map(eje => `<tr><td style="border:1px solid #ddd;padding:6px">${eje}</td>${[['Primer ciclo','1°','2°','3°'],['Segundo ciclo','4°','5°','6°'],['','Toda la primaria']].map(g => `<td style="border:1px solid #ddd;padding:6px">${eventos.filter(ev => agendaEjeDeEvento(ev) === eje && g.includes(ev.ciclo || '')).length}</td>`).join('')}</tr>`).join('')}
+      </table>
+      <div style="margin-top:14px;padding:10px 14px;border-radius:8px;font-size:13px;${sinActividad.length ? 'background:#fff3e0;border:1px solid #ffcc80;color:#8a5200' : 'background:#e8f5e9;border:1px solid #a5d6a7;color:#1b5e20'}">
+        ${sinActividad.length ? `<b>Sin actividades este mes en:</b> ${sinActividad.map(_escHtml).join(', ')}.` : 'Los tres ejes tuvieron actividades registradas este mes.'}
+      </div>
+      <div style="margin-top:8px;font-size:11px;color:#aaa">Total del mes: ${total} actividad${total!==1?'es':''} registrada${total!==1?'s':''}.</div>
+    </div>`;
+  }
+
+  if (!paginas) {
+    paginas = `<div style="padding:40px;text-align:center;color:#aaa;font-size:16px">No hay eventos registrados para ${_escHtml(mesNombre)}</div>`;
+  }
+
+  const htmlCompleto = `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
+    <title>Agenda Directiva – ${_escHtml(mesNombre)}</title>
+    <style>
+      @media print {
+        @page { size: A4 portrait; margin: 12mm; }
+        .no-print { display: none; }
+        body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        tr { page-break-inside: avoid; }
+      }
+      body { margin:0; padding:0; background:#f5f5f5; }
+      @media screen { .pagina { background:#fff; margin:20px auto; box-shadow:0 2px 12px rgba(0,0,0,.15); } }
+    </style>
+  </head><body><div class="no-print" style="text-align:center;padding:12px"><button onclick="window.print()">🖨️ Imprimir / Guardar PDF (A4)</button></div>${paginas}
+  <div style="text-align:center;padding:20px;font-size:12px;color:#aaa">PM Digital – ${_escHtml(agendaEscuela())}</div>
+  <script>window.onload=function(){window.print()}<\/script>
+  </body></html>`;
+
+  // Blob + URL en vez de window.open('') + document.write: en varios
+  // celulares ese método puede reemplazar la pestaña actual de la app en
+  // vez de abrir una nueva, lo que se sentía como "me saca de la app".
+  const blob = new Blob([htmlCompleto], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const ventana = window.open(url, '_blank');
+  if (!ventana) {
+    // Si el navegador bloqueó el popup, ofrecer descarga directa como respaldo.
+    const link = document.createElement('a');
+    link.href = url; link.download = `Agenda_Directiva_${mesNombre.replace(/\s+/g,'_')}.html`;
+    document.body.appendChild(link); link.click(); document.body.removeChild(link);
+    mostrarToast('El navegador bloqueó la ventana emergente — se descargó el reporte como archivo', false);
+  }
+  setTimeout(() => URL.revokeObjectURL(url), 15000);
+}
+
 function construirMenu() {
   var rol = APP.usuario.rol;
   var nav = document.getElementById("sidebarNav");
@@ -833,6 +1616,7 @@ function construirMenu() {
     {id:"reportes", icon:"📈", label:"Reportes", roles:["director","vicedirector","secretario","representante_legal"]},
     {id:"ausencias_docentes", icon:"👨‍🏫", label:"Aus. Docentes", roles:["director","vicedirector","secretario","representante_legal"]},
     {id:"reuniones", icon:"🤝", label:"Reuniones de Padres", roles:["director","vicedirector","secretario","maestro","representante_legal"]},
+    {id:"agenda", icon:"📓", label:"Agenda Directiva", roles:["director","vicedirector","secretario","representante_legal"]},
     {section:"EOE", roles:["director","vicedirector","secretario","eoe","representante_legal"]},
     {id:"legajos", icon:"📂", label:"Legajos EOE", roles:["director","vicedirector","secretario","eoe","representante_legal"]},
     {section:"Comunicación", roles:["director","vicedirector","secretario","maestro","eoe","representante_legal"]},
@@ -874,7 +1658,7 @@ function navegarA(pagina) {
     alumnos:"Alumnos", seguimientos:"Seguimientos", boletin:"Boletines", horarios:"Horarios", reportes:"Reportes",
     ausencias_docentes:"Ausencias Docentes", reuniones:"Reuniones de Padres",
     legajos:"Legajos EOE", mensajes:"Mensajes", usuarios:"Usuarios",
-    cierreciclo:"Cierre de Ciclo", configuracion:"Configuración"
+    cierreciclo:"Cierre de Ciclo", configuracion:"Configuración", agenda:"Agenda Directiva"
   };
   document.getElementById("pageTitle").textContent = titulos[pagina] || pagina;
 
@@ -893,7 +1677,8 @@ function navegarA(pagina) {
     mensajes: renderMensajes,
     usuarios: renderUsuarios,
     cierreciclo: renderCierreCiclo,
-    configuracion: renderConfiguracion
+    configuracion: renderConfiguracion,
+    agenda: renderPaginaAgenda
   };
 
   if (paginas[pagina]) paginas[pagina]();
@@ -3021,7 +3806,7 @@ function construirSeccionArchivosLegajo(idLegajo, archivos) {
 
 // El archivo no entra en la URL de un GET, así que va por POST.
 function callBackendPost(accion, data, callback) {
-  var token = APP.usuario ? APP.usuario.email : "";
+  conToken(callback, function(token) {
   var payload = Object.assign({}, data, {accion: accion, token: token});
   fetch(BACKEND_URL, {
     method: "POST",
@@ -3033,6 +3818,7 @@ function callBackendPost(accion, data, callback) {
   .then(function(json) { callback(json); })
   .catch(function(err) {
     callback({ok: false, error: "No se pudo enviar el archivo (" + err.message + "). Revisá la conexión y probá de nuevo."});
+  });
   });
 }
 
@@ -5640,60 +6426,45 @@ function mostrarError(msg) {
 // ════════════════════════════════════════════════════════════
 // BACKEND CALL
 // ════════════════════════════════════════════════════════════
+// Entrega el token firmado por Google de la sesión abierta (se renueva solo)
+function conToken(callback, seguir) {
+  var user = firebase.auth().currentUser;
+  if (!user) { callback({ok: false, error: "La sesión se cerró. Volvé a ingresar."}); return; }
+  user.getIdToken().then(seguir, function() {
+    callback({ok: false, error: "No se pudo renovar la sesión. Revisá la conexión y reintentá."});
+  });
+}
+
 function callBackend(accion, data, callback) {
-  var token = APP.usuario ? APP.usuario.email : "";
-  var params = Object.assign({}, data, {accion: accion, token: token});
+  conToken(callback, function(token) {
+    var params = Object.assign({}, data, {accion: accion});
+    var texto = {};
+    Object.keys(params).forEach(function(k) {
+      var val = params[k];
+      texto[k] = typeof val === "object" ? JSON.stringify(val) : String(val || "");
+    });
+    var esLargo = JSON.stringify(texto).length > 1500;
+    var cuerpo = esLargo ? params : texto;
+    cuerpo.token = token;
 
-  var qs = Object.keys(params).map(function(k) {
-    var val = params[k];
-    if (typeof val === "object") val = JSON.stringify(val);
-    return encodeURIComponent(k) + "=" + encodeURIComponent(val || "");
-  }).join("&");
-
-  // Si la URL es larga (ej: guardar muchas calificaciones) se manda por POST.
-  // Las URLs muy largas hacen que fetch falle y termine en "Timeout".
-  var esLargo = qs.length > 1500;
-  var url, opts;
-  if (esLargo) {
-    url  = BACKEND_URL;
-    opts = {
+    var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    var timer = setTimeout(function() { if (ctrl) ctrl.abort(); }, esLargo ? 120000 : 60000);
+    // Siempre por POST: el token nunca viaja en la dirección
+    fetch(BACKEND_URL, {
       method: "POST",
       redirect: "follow",
-      headers: {"Content-Type": "text/plain;charset=utf-8"},  // evita preflight CORS
-      body: JSON.stringify(params)
-    };
-  } else {
-    url  = BACKEND_URL + "?" + qs;
-    opts = {method: "GET", redirect: "follow"};
-  }
-
-  var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
-  if (ctrl) opts.signal = ctrl.signal;
-  var timer = setTimeout(function() { if (ctrl) ctrl.abort(); }, esLargo ? 120000 : 60000);
-
-  fetch(url, opts)
-  .then(function(r) { return r.json(); })
-  .then(function(json) {
-    clearTimeout(timer);
-    callback(json);
-  }, function(err) {
-    clearTimeout(timer);
-    if (esLargo) {
+      headers: {"Content-Type": "text/plain;charset=utf-8"},
+      body: JSON.stringify(cuerpo),
+      signal: ctrl ? ctrl.signal : undefined
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(json) {
+      clearTimeout(timer);
+      callback(json);
+    }, function(err) {
+      clearTimeout(timer);
       callback({ok: false, error: "No se pudo conectar con el servidor (" + (err && err.message || err) + "). Reintentá."});
-      return;
-    }
-    // Fallback JSONP (solo para pedidos cortos)
-    var cb = "cb_" + Date.now();
-    window[cb] = function(json) { delete window[cb]; callback(json); };
-    var sc = document.createElement("script");
-    sc.src = url + "&callback=" + cb;
-    document.head.appendChild(sc);
-    setTimeout(function() {
-      if (window[cb]) {
-        delete window[cb];
-        callback({ok: false, error: "Timeout - reintentá"});
-      }
-    }, 15000);
+    });
   });
 }
 </script>
@@ -5754,13 +6525,21 @@ function callBackend(accion, data, callback) {
   /* ── UI ─────────────────────────────────────────────────── */
   var CSS =
     ".more-root{position:fixed;right:18px;bottom:calc(18px + env(safe-area-inset-bottom));z-index:9000;font-family:inherit}" +
-    ".more-fab{width:76px;height:76px;border:none;background:none;cursor:pointer;padding:0;position:relative;filter:drop-shadow(0 4px 8px rgba(0,0,0,.3));transition:transform .2s}" +
+    ".more-fab{width:130px;height:170px;border:none;background:none;cursor:pointer;padding:0;position:relative;filter:drop-shadow(0 4px 8px rgba(0,0,0,.3));transition:transform .2s}" +
     ".more-fab:hover{transform:scale(1.08) rotate(-3deg)}" +
     ".more-fab img{width:100%;height:100%;object-fit:contain}" +
-    ".more-tip{position:absolute;right:70px;bottom:26px;background:#fff;color:#222;font-size:13px;font-weight:600;padding:7px 12px;border-radius:14px 14px 4px 14px;box-shadow:0 2px 10px rgba(0,0,0,.2);white-space:nowrap;animation:moreTip 6s forwards}" +
+    "@media(max-width:700px){.more-float,.more-panel{right:10px}.more-fab{width:96px;height:126px}.more-tip{right:86px;bottom:56px}}" +
+    ".more-tip{position:absolute;right:118px;bottom:80px;background:#fff;color:#222;font-size:13px;font-weight:600;padding:7px 12px;border-radius:14px 14px 4px 14px;box-shadow:0 2px 10px rgba(0,0,0,.2);white-space:nowrap;animation:moreTip 6s forwards}" +
     "@keyframes moreTip{0%,85%{opacity:1}100%{opacity:0;visibility:hidden}}" +
-    ".more-panel{display:none;position:absolute;right:0;bottom:0;width:min(390px,calc(100vw - 24px));height:min(580px,calc(100vh - 28px));background:#fff;border-radius:16px;box-shadow:0 8px 32px rgba(0,0,0,.3);flex-direction:column;overflow:hidden}" +
-    ".more-root.open .more-panel{display:flex}.more-root.open .more-fab{display:none}" +
+    ".more-float{position:fixed;right:18px;bottom:calc(18px + env(safe-area-inset-bottom))}" +
+    ".more-fab{touch-action:none;user-select:none;-webkit-user-select:none}.more-fab img{pointer-events:none}" +
+    ".more-float.izq .more-tip{right:auto;left:70px}" +
+    ".more-hide{position:absolute;top:0;right:0;width:28px;height:28px;border-radius:50%;border:1px solid #ccc;background:#fff;color:#444;cursor:pointer;font-size:13px;box-shadow:0 2px 6px rgba(0,0,0,.25)}" +
+    ".more-call{display:none;position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));width:46px;height:46px;border-radius:50%;border:none;background:var(--primary,#B71C1C);color:#fff;font-size:22px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3)}" +
+    ".more-root.oculta .more-float{display:none}.more-root.oculta:not(.open) .more-call{display:block}.more-root.open .more-float{display:none}" +
+    ".more-head{cursor:move;touch-action:none;user-select:none;-webkit-user-select:none}" +
+    ".more-panel{display:none;position:fixed;right:18px;bottom:calc(18px + env(safe-area-inset-bottom));width:min(390px,calc(100vw - 24px));height:min(580px,calc(100vh - 28px));background:#fff;border-radius:16px;box-shadow:0 8px 32px rgba(0,0,0,.3);flex-direction:column;overflow:hidden}" +
+    ".more-root.open .more-panel{display:flex}" +
     ".more-head{background:var(--primary,#B71C1C);color:#fff;display:flex;align-items:center;gap:10px;padding:8px 10px}" +
     ".more-head img{width:48px;height:48px;object-fit:contain;background:rgba(255,255,255,.18);border-radius:50%;padding:3px}" +
     ".more-head .t{flex:1;line-height:1.2}.more-head .t b{font-size:16px}.more-head .t span{font-size:11px;opacity:.85;display:block}" +
@@ -5790,7 +6569,8 @@ function callBackend(accion, data, callback) {
     var st = document.createElement("style"); st.id = "moreCss"; st.textContent = CSS; document.head.appendChild(st);
     var r = document.createElement("div"); r.id = "moreRoot"; r.className = "more-root"; r.style.display = "none";
     r.innerHTML =
-      '<button class="more-fab" id="moreFab" title="Hablar con More"><img src="' + IMG.saluda + '" alt="More"><span class="more-tip" id="moreTip">¡Hola! Soy More 🐾</span></button>' +
+      '<div class="more-float" id="moreFloat"><button class="more-fab" id="moreFab" title="Hablar con More (arrastrala para moverla)"><img src="' + IMG.saluda + '" alt="More"><span class="more-tip" id="moreTip">¡Hola! Soy More 🐾</span></button><button class="more-hide" id="moreHide" title="Guardar a More">✕</button></div>' +
+      '<button class="more-call" id="moreCall" title="Llamar a More">🐾</button>' +
       '<div class="more-panel" id="morePanel">' +
         '<div class="more-head"><img id="moreHeadImg" src="' + IMG.saluda + '" alt="More">' +
           '<div class="t"><b>More</b><span>Asistente del equipo directivo</span></div>' +
@@ -5800,7 +6580,12 @@ function callBackend(accion, data, callback) {
         '<form class="more-form" id="moreForm" autocomplete="off"><input id="moreInput" placeholder="Escribile a More…" maxlength="200"><button type="submit" title="Enviar">➤</button></form>' +
       '</div>';
     document.body.appendChild(r);
-    $("moreFab").onclick = abrir;
+    arrastrable($("moreFab"), $("moreFloat"), "morePosFigura", abrir);
+    arrastrable(r.querySelector(".more-head"), $("morePanel"), "morePosPanel");
+    $("moreFab").onclick = function (e) { if (e.detail === 0) abrir(); };   // teclado
+    $("moreHide").onclick = function () { mostrarFigura(false); };
+    $("moreCall").onclick = function () { mostrarFigura(true); };
+    window.addEventListener("resize", reubicar);
     $("moreClose").onclick = cerrar;
     $("moreClear").onclick = reiniciar;
     $("moreForm").onsubmit = function (e) {
@@ -5810,12 +6595,56 @@ function callBackend(accion, data, callback) {
       inp.value = ""; procesar(v);
     };
   }
+  /* ── Mover, guardar y volver a llamar ───────────────────── */
+  function leer(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }
+  function guardar(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  // Ubica el elemento sin dejar que salga de la pantalla
+  function ubicar(el, x, y) {
+    if (!el.offsetWidth) return;
+    el.style.left = Math.max(0, Math.min(x, window.innerWidth - el.offsetWidth)) + "px";
+    el.style.top = Math.max(0, Math.min(y, window.innerHeight - el.offsetHeight)) + "px";
+    el.style.right = el.style.bottom = "auto";
+    el.classList.toggle("izq", x < window.innerWidth / 2);   // el saludo sale hacia el lado con lugar
+  }
+  function reubicar() {
+    [["moreFloat", "morePosFigura"], ["morePanel", "morePosPanel"]].forEach(function (d) {
+      var p = leer(d[1]); if (p && $(d[0])) ubicar($(d[0]), p.x, p.y);
+    });
+  }
+  function arrastrable(asa, el, clave, alTocar) {
+    var ini = null;
+    asa.addEventListener("pointerdown", function (e) {
+      if (e.button || (e.target !== asa && e.target.closest("button"))) return;
+      var c = el.getBoundingClientRect();
+      ini = { x: e.clientX, y: e.clientY, dx: e.clientX - c.left, dy: e.clientY - c.top, movio: false };
+      asa.setPointerCapture(e.pointerId);
+    });
+    asa.addEventListener("pointermove", function (e) {
+      if (!ini) return;
+      if (Math.abs(e.clientX - ini.x) + Math.abs(e.clientY - ini.y) > 6) ini.movio = true;
+      if (ini.movio) ubicar(el, e.clientX - ini.dx, e.clientY - ini.dy);
+    });
+    asa.addEventListener("pointerup", function () {
+      if (!ini) return;
+      var movio = ini.movio; ini = null;
+      if (movio) { var c = el.getBoundingClientRect(); guardar(clave, { x: c.left, y: c.top }); }
+      else if (alTocar) setTimeout(alTocar, 0);
+    });
+    asa.addEventListener("pointercancel", function () { ini = null; });
+  }
+  function mostrarFigura(si) {
+    $("moreRoot").classList.toggle("oculta", !si);
+    guardar("moreOculta", !si);
+    if (si) reubicar();
+  }
+
   function abrir() {
     $("moreRoot").classList.add("open"); S.abierto = true;
+    reubicar();
     if (!S.saludado) saludo();
     setTimeout(function () { $("moreInput").focus(); }, 50);
   }
-  function cerrar() { $("moreRoot").classList.remove("open"); S.abierto = false; }
+  function cerrar() { $("moreRoot").classList.remove("open"); S.abierto = false; reubicar(); }
   function reiniciar() { $("moreMsgs").innerHTML = ""; S.pending = null; S.saludado = false; saludo(); }
 
   function pose(n) { return IMG[n] || IMG.saluda; }
@@ -6432,6 +7261,8 @@ function callBackend(accion, data, callback) {
     var tip = $("moreTip"), n = nombrePila();
     if (tip) { tip.textContent = "¡Hola" + (n ? " " + n : "") + "! Soy More 🐾"; tip.style.animation = "none"; void tip.offsetWidth; tip.style.animation = ""; }
     $("moreRoot").style.display = "block";
+    $("moreRoot").classList.toggle("oculta", !!leer("moreOculta"));
+    reubicar();
     S.listo = true;
   };
   window.moreOcultar = function () {
