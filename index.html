@@ -1884,6 +1884,7 @@ function getTrimestre(fecha) {
 }
 
 function renderAsistencia() {
+  setTimeout(cargarNoHabiles, 0);
   var pc = document.getElementById("pageContent");
   var hoy = fechaHoy();
   var esAdmin = ["director","vicedirector","secretario","representante_legal","eoe"].includes(APP.usuario.rol);
@@ -1913,7 +1914,9 @@ function renderAsistencia() {
             "<span class=\"badge badge-P\" style=\"font-size:13px\">"+gradoU+"° "+seccionU+"</span>"
         ) +
         "<button class=\"btn btn-primary\" onclick=\"cargarListaAsistencia()\">📋 Cargar lista</button>" +
+        "<button class=\"btn btn-outline\" onclick=\"abrirFeriados()\">📅 Feriados y recesos</button>" +
       "</div>" +
+      "<div id=\"avisoNoHabil\"></div>" +
       "<div id=\"asistLista\"></div>" +
       "<div id=\"asistAcciones\" style=\"display:none;margin-top:12px;gap:8px;flex-wrap:wrap\">" +
         "<button class=\"btn btn-success\" onclick=\"guardarAsistencia()\">💾 Guardar asistencia</button>" +
@@ -2014,6 +2017,72 @@ function setObs(idx, val) { asistenciaActual[idx].observacion = val; }
 function marcarTodos(estado) {
   asistenciaActual.forEach(function(a){ a.estado = estado; });
   renderListaAsistencia();
+}
+
+// ── Feriados y recesos ──
+var noHabiles = {};
+function cargarNoHabiles() {
+  callBackend("getNoHabiles", {}, function(res) {
+    if (!res.ok) return;
+    noHabiles = res.data || {};
+    avisarNoHabil();
+    pintarFeriados();
+  });
+}
+function avisarNoHabil() {
+  var aviso = document.getElementById("avisoNoHabil"), fecha = document.getElementById("asistFecha");
+  if (!aviso || !fecha) return;
+  var motivo = noHabiles[fecha.value];
+  if (!motivo && fecha.value && new Date(fecha.value + "T12:00:00").getDay() % 6 === 0) motivo = "Fin de semana";
+  aviso.innerHTML = motivo ? '<div class="alert alert-warning">📅 Ese día no hay clases: <strong>' + _escHtml(motivo) + '</strong>. No se toma asistencia.</div>' : "";
+}
+document.addEventListener("change", function(e) { if (e.target.id === "asistFecha") avisarNoHabil(); });
+
+function abrirFeriados() {
+  var puede = ["director","vicedirector","secretario","representante_legal"].indexOf(APP.usuario.rol) >= 0;
+  var fondo = document.getElementById("feriadosOverlay");
+  if (fondo) fondo.remove();
+  document.body.insertAdjacentHTML("beforeend",
+    '<div class="ag-overlay show" id="feriadosOverlay"><div class="ag-modal" style="max-width:520px">' +
+    '<button class="ag-x" onclick="document.getElementById(\'feriadosOverlay\').remove()">✕</button>' +
+    '<h3 style="margin-bottom:12px">📅 Feriados y recesos</h3>' +
+    (puede ?
+      '<div class="filtros"><label>Desde <input type="date" id="ferDesde" class="form-control"></label>' +
+      '<label>Hasta (opcional) <input type="date" id="ferHasta" class="form-control"></label></div>' +
+      '<input id="ferMotivo" class="form-control" placeholder="Motivo: feriado, jornada institucional…" maxlength="80">' +
+      '<div style="display:flex;gap:8px;margin:10px 0;flex-wrap:wrap"><button class="btn btn-primary" onclick="agregarFeriado()">Agregar</button>' +
+      '<button class="btn btn-outline" onclick="cambiarFeriados(\'agregarNoHabiles\', {cargar2027: true})">Cargar feriados y receso 2027</button></div>' : '') +
+    '<div id="ferLista"></div></div></div>');
+  pintarFeriados();
+}
+// Agrupa días seguidos con el mismo motivo
+function pintarFeriados() {
+  var cont = document.getElementById("ferLista");
+  if (!cont) return;
+  var puede = !!document.getElementById("ferDesde"), grupos = [];
+  Object.keys(noHabiles).sort().forEach(function(f) {
+    var g = grupos[grupos.length - 1];
+    if (g && g.motivo === noHabiles[f] && (new Date(f) - new Date(g.hasta)) <= 3 * 86400000) g.hasta = f;
+    else grupos.push({desde: f, hasta: f, motivo: noHabiles[f]});
+  });
+  var corta = function(f) { return f.split("-").reverse().join("/"); };
+  cont.innerHTML = grupos.map(function(g) {
+    return '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid #eee"><span>' +
+      corta(g.desde) + (g.hasta !== g.desde ? " al " + corta(g.hasta) : "") + " — " + _escHtml(g.motivo) + '</span>' +
+      (puede ? '<button class="btn btn-outline btn-sm" onclick="cambiarFeriados(\'quitarNoHabiles\', {desde: \'' + g.desde + '\', hasta: \'' + g.hasta + '\'})">Quitar</button>' : '') + '</div>';
+  }).join("") || "<p>Todavía no hay fechas cargadas.</p>";
+}
+function agregarFeriado() {
+  var v = function(id) { return document.getElementById(id).value; };
+  if (!v("ferDesde") || !v("ferMotivo").trim()) { toast("Completá la fecha y el motivo"); return; }
+  cambiarFeriados("agregarNoHabiles", {desde: v("ferDesde"), hasta: v("ferHasta"), motivo: v("ferMotivo")});
+}
+function cambiarFeriados(accion, datos) {
+  callBackend(accion, datos, function(res) {
+    if (!res.ok) { toast("❌ " + res.error); return; }
+    toast("✅ Calendario actualizado");
+    cargarNoHabiles();
+  });
 }
 
 function guardarAsistencia() {
