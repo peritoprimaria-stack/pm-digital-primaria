@@ -1598,7 +1598,35 @@ function generarReporteImprimibleAgenda(eventos) {
   setTimeout(() => URL.revokeObjectURL(url), 15000);
 }
 
+// Docentes con más de un curso
+function cursoActivo() {
+  var u = APP.usuario;
+  return u && u.rol === "maestro" ? u.grado + "|" + u.seccion : "";
+}
+function elegirCurso(curso) {
+  try { localStorage.setItem("cursoActivo", curso); } catch (e) {}
+  location.reload();   // se recarga para que todas las pantallas muestren el curso elegido
+}
+function aplicarCursoElegido() {
+  var u = APP.usuario;
+  if (!u || u.rol !== "maestro" || !u.cursos || u.cursos.length < 2) return;
+  var c = null;
+  try { c = localStorage.getItem("cursoActivo"); } catch (e) {}
+  if (u.cursos.indexOf(c) >= 0) { u.grado = c.split("|")[0]; u.seccion = c.split("|")[1]; }
+}
+function agregarSelectorCurso() {
+  var u = APP.usuario;
+  if (!u || u.rol !== "maestro" || !u.cursos || u.cursos.length < 2) return;
+  var opciones = u.cursos.map(function(c) {
+    var p = c.split("|");
+    return '<option value="' + c + '"' + (c === u.grado + "|" + u.seccion ? " selected" : "") + '>' + p[0] + '° ' + p[1] + '</option>';
+  }).join("");
+  document.getElementById("sidebarNav").insertAdjacentHTML("afterbegin",
+    '<div style="padding:10px 16px;color:#fff;font-size:13px">Curso<select onchange="elegirCurso(this.value)" style="width:100%;margin-top:4px;padding:6px;border-radius:6px">' + opciones + '</select></div>');
+}
+
 function construirMenu() {
+  aplicarCursoElegido();
   var rol = APP.usuario.rol;
   var nav = document.getElementById("sidebarNav");
   nav.innerHTML = "";
@@ -1643,6 +1671,7 @@ function construirMenu() {
       nav.appendChild(el);
     }
   });
+  agregarSelectorCurso();
 }
 
 function navegarA(pagina) {
@@ -3808,6 +3837,7 @@ function construirSeccionArchivosLegajo(idLegajo, archivos) {
 function callBackendPost(accion, data, callback) {
   conToken(callback, function(token) {
   var payload = Object.assign({}, data, {accion: accion, token: token});
+  payload.curso_activo = cursoActivo();
   fetch(BACKEND_URL, {
     method: "POST",
     headers: {"Content-Type": "text/plain;charset=utf-8"},
@@ -6446,6 +6476,7 @@ function callBackend(accion, data, callback) {
     var esLargo = JSON.stringify(texto).length > 1500;
     var cuerpo = esLargo ? params : texto;
     cuerpo.token = token;
+    cuerpo.curso_activo = cursoActivo();
 
     var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
     var timer = setTimeout(function() { if (ctrl) ctrl.abort(); }, esLargo ? 120000 : 60000);
