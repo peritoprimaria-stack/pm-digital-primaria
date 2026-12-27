@@ -636,7 +636,8 @@ function renderFamiliaMensajes() {
     var html = res.data.map(function(m) {
       return "<div style='border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:10px'>" +
         "<div style='font-size:12px;color:var(--text-light)'>" + (m.timestamp || "").split("T")[0] + "</div>" +
-        "<div style='margin-top:6px'>" + (m.mensaje || m.texto || "") + "</div></div>";
+        "<div style='margin-top:6px;font-weight:600'>" + _escHtml(m.asunto) + "</div>" +
+        "<div style='margin-top:6px;white-space:pre-wrap'>" + _escHtml(m.cuerpo) + "</div></div>";
     }).join("");
     document.getElementById("fmLista").innerHTML = html;
   });
@@ -6272,48 +6273,73 @@ function renderMensajes() {
   cargarMensajes();
 }
 
+var mensajes = [], destinatarios = null;
 function cargarMensajes() {
   callBackend("getMensajes", {}, function(res) {
+    var cont = document.getElementById("mensajesList");
+    if (!cont) return;
     if (!res.ok || res.data.length === 0) {
-      document.getElementById("mensajesList").innerHTML = '<div class="alert alert-info">No hay mensajes.</div>';
+      cont.innerHTML = '<div class="alert alert-info">' + (res.ok ? "No hay mensajes." : _escHtml(res.error)) + '</div>';
       return;
     }
-    var html = res.data.map(function(m) {
-      var leido = m.leido_por && m.leido_por.includes(APP.usuario.email);
-      return '<div class="msg-item'+(leido?'':' unread')+'" onclick=\'verMensaje('+JSON.stringify(m)+')\' >'
-        +'<div class="msg-asunto">'+(leido?'':'🔵 ')+m.asunto+'</div>'
-        +'<div class="msg-meta">De: '+m.de+' · Para: '+m.para+' · '+m.fecha+'</div>'
-        +'</div>';
+    mensajes = res.data;
+    cont.innerHTML = mensajes.map(function(m, i) {
+      var leido = m.leido_por && String(m.leido_por).includes(APP.usuario.email);
+      return '<div class="msg-item' + (leido ? '' : ' unread') + '" onclick="verMensaje(' + i + ')">' +
+        '<div class="msg-asunto">' + (leido ? '' : '🔵 ') + _escHtml(m.asunto) + '</div>' +
+        '<div class="msg-meta">De: ' + _escHtml(m.de_nombre) + ' · Para: ' + _escHtml(m.para_nombre) + ' · ' + _escHtml(String(m.fecha).slice(0, 10)) + '</div></div>';
     }).join("");
-    document.getElementById("mensajesList").innerHTML = html;
   });
 }
 
-function verMensaje(m) {
+function verMensaje(i) {
+  var m = mensajes[i];
   callBackend("marcarLeido", {id_mensaje: m.id_mensaje}, function(){});
-  abrirModal("✉️ " + m.asunto, `
-    <div style="font-size:12px;color:var(--text-light);margin-bottom:12px">
-      <b>De:</b> ${m.de} · <b>Para:</b> ${m.para} · <b>Fecha:</b> ${m.fecha}
-    </div>
-    <div style="font-size:14px;white-space:pre-wrap">${m.cuerpo}</div>`, []);
+  abrirModal("✉️ " + m.asunto,
+    '<div style="font-size:12px;color:var(--text-light);margin-bottom:12px"><b>De:</b> ' + _escHtml(m.de_nombre) + ' · <b>Para:</b> ' + _escHtml(m.para_nombre) + '</div>' +
+    '<div style="font-size:14px;white-space:pre-wrap">' + _escHtml(m.cuerpo) + '</div>', []);
 }
 
 function abrirModalNuevoMensaje() {
-  var esAdmin = ["director","vicedirector","secretario","representante_legal"].includes(APP.usuario.rol);
-  abrirModal("+ Nuevo Mensaje", `
-    <div class="form-group"><label class="form-label">Para</label>
-      <select id="msgPara" class="form-control">
-        <option value="todos">Todos</option>
-        ${esAdmin ? [1,2,3,4,5,6].map(g=>['A','B'].map(s=>'<option value="'+g+s+'">'+g+'° '+s+'</option>').join('')).join(''):''}
-      </select></div>
-    <div class="form-group"><label class="form-label">Asunto</label><input id="msgAsunto" class="form-control"></div>
-    <div class="form-group"><label class="form-label">Mensaje</label><textarea id="msgCuerpo" class="form-control" rows="5"></textarea></div>`,
-    [{label:"📤 Enviar", cls:"btn-primary", fn:"enviarMensajeSubmit()"}]
-  );
+  callBackend("getDestinatarios", {}, function(res) {
+    if (!res.ok) { toast("❌ " + res.error); return; }
+    var d = destinatarios = res.data;
+    var tipos = [];
+    if (d.alumnos.length) tipos.push(["alumno", "A la familia de un alumno"]);
+    if (d.cursos.length) tipos.push(["curso", "A un curso (familias)"]);
+    tipos.push(["persona", "A una persona del personal"]);
+    if (d.general) tipos.push(["lista", "A un grupo que elijo"], ["docentes", "A todos los docentes"], ["todos", "A todos (personal y familias)"]);
+    abrirModal("+ Nuevo Mensaje",
+      '<div class="form-group"><label class="form-label">Enviar</label><select id="msgTipo" class="form-control" onchange="elegirDestino()">' +
+      tipos.map(function(t) { return '<option value="' + t[0] + '">' + t[1] + '</option>'; }).join("") + '</select></div><div class="form-group" id="msgDestino"></div>' +
+      '<div class="form-group"><label class="form-label">Asunto</label><input id="msgAsunto" class="form-control" maxlength="150"></div>' +
+      '<div class="form-group"><label class="form-label">Mensaje</label><textarea id="msgCuerpo" class="form-control" rows="5" maxlength="3000"></textarea></div>',
+      [{label:"📤 Enviar", cls:"btn-primary", fn:"enviarMensajeSubmit()"}]);
+    elegirDestino();
+  });
+}
+function elegirDestino() {
+  var tipo = document.getElementById("msgTipo").value, d = destinatarios, caja = document.getElementById("msgDestino");
+  var opcion = function(valor, texto) { return '<option value="' + _escHtml(valor) + '">' + _escHtml(texto) + '</option>'; };
+  var lista = null;
+  if (tipo === "alumno") lista = d.alumnos.slice().sort(function(a, b) { return (a.curso + a.nombre).localeCompare(b.curso + b.nombre); }).map(function(a) { return opcion("alumno:" + a.id, a.curso + " — " + a.nombre); });
+  if (tipo === "curso") lista = d.cursos.map(function(c) { return opcion(c, c); });
+  if (tipo === "persona") lista = d.personal.map(function(u) { return opcion("docente:" + u.email, u.nombre + " (" + u.rol + ")"); });
+  if (lista) caja.innerHTML = '<label class="form-label">Para</label><select id="msgPara" class="form-control">' + lista.join("") + '</select>';
+  else if (tipo === "lista") caja.innerHTML = d.personal.map(function(u) {
+    return '<label style="display:block"><input type="checkbox" class="msgPersona" value="' + _escHtml(u.email) + '"> ' + _escHtml(u.nombre) + ' (' + _escHtml(u.rol) + ')</label>';
+  }).join("");
+  else caja.innerHTML = '<input type="hidden" id="msgPara" value="' + tipo + '">';
 }
 
 function enviarMensajeSubmit() {
-  callBackend("enviarMensaje", {para: v("msgPara"), asunto: v("msgAsunto"), cuerpo: v("msgCuerpo")}, function(res) {
+  var para;
+  if (document.getElementById("msgTipo").value === "lista") {
+    var marcados = Array.from(document.querySelectorAll(".msgPersona:checked")).map(function(c) { return c.value; });
+    if (!marcados.length) { toast("Elegí al menos una persona"); return; }
+    para = "lista:" + marcados.join(",");
+  } else para = v("msgPara");
+  callBackend("enviarMensaje", {para: para, asunto: v("msgAsunto"), cuerpo: v("msgCuerpo")}, function(res) {
     if (res.ok) { cerrarModal(); toast("✅ Mensaje enviado"); cargarMensajes(); }
     else toast("❌ " + res.error);
   });
