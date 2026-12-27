@@ -6809,7 +6809,7 @@ function callBackend(accion, data, callback) {
     cuerpo.curso_activo = cursoActivo();
 
     var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
-    var timer = setTimeout(function() { if (ctrl) ctrl.abort(); }, esLargo ? 120000 : 60000);
+    var timer = setTimeout(function() { if (ctrl) ctrl.abort(); }, accion === "getCarpeta" ? 240000 : esLargo ? 120000 : 60000);
     // Siempre por POST: el token nunca viaja en la dirección
     fetch(BACKEND_URL, {
       method: "POST",
