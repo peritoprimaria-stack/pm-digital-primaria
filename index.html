@@ -1885,6 +1885,7 @@ function getTrimestre(fecha) {
 
 function renderAsistencia() {
   setTimeout(cargarNoHabiles, 0);
+  setTimeout(agregarInformeMensual, 0);
   var pc = document.getElementById("pageContent");
   var hoy = fechaHoy();
   var esAdmin = ["director","vicedirector","secretario","representante_legal","eoe"].includes(APP.usuario.rol);
@@ -2017,6 +2018,69 @@ function setObs(idx, val) { asistenciaActual[idx].observacion = val; }
 function marcarTodos(estado) {
   asistenciaActual.forEach(function(a){ a.estado = estado; });
   renderListaAsistencia();
+}
+
+// ── Informe mensual por curso ──
+var informeActual = null;
+function agregarInformeMensual() {
+  var u = APP.usuario, fijo = u.rol === "maestro";
+  var opciones = function(lista, sufijo) { return lista.map(function(x) { return '<option value="' + x + '">' + x + sufijo + '</option>'; }).join(""); };
+  document.getElementById("pageContent").insertAdjacentHTML("beforeend",
+    '<div class="card"><div class="card-title">📈 Informe mensual por curso</div><div class="filtros">' +
+    (fijo ? '<input type="hidden" id="infGrado" value="' + u.grado + '"><input type="hidden" id="infSeccion" value="' + u.seccion + '"><span class="badge badge-P">' + u.grado + '° ' + u.seccion + '</span>'
+          : '<select id="infGrado" class="form-control" style="width:90px">' + opciones([1,2,3,4,5,6], "°") + '</select><select id="infSeccion" class="form-control" style="width:90px">' + opciones(["A","B"], "") + '</select>') +
+    '<input type="month" id="infMes" class="form-control" style="width:180px" value="' + fechaHoy().slice(0, 7) + '">' +
+    '<button class="btn btn-primary" onclick="verInformeMensual()">Ver informe</button></div><div id="infResultado"></div></div>');
+}
+function verInformeMensual() {
+  var v = function(id) { return document.getElementById(id).value; };
+  var pedido = {grado: v("infGrado"), seccion: v("infSeccion"), mes: v("infMes")};
+  var cont = document.getElementById("infResultado");
+  cont.innerHTML = "<p>Cargando…</p>";
+  callBackend("getInformeMensual", pedido, function(res) {
+    if (!res.ok) { cont.innerHTML = '<div class="alert alert-warning">' + _escHtml(res.error) + '</div>'; return; }
+    var d = informeActual = Object.assign(res.data, pedido);
+    if (!d.dias) { cont.innerHTML = '<div class="alert alert-info">No hay asistencia cargada en ese mes.</div>'; return; }
+    var puede = APP.usuario.rol !== "eoe";
+    cont.innerHTML = resumenInforme(d) + '<button class="btn btn-outline" onclick="imprimirInformeMensual()">🖨️ PDF / Imprimir</button>' +
+      d.casos.map(function(c, i) {
+        return '<div style="border:1px solid #eee;border-left:4px solid var(--primary);border-radius:8px;padding:10px;margin-top:10px">' +
+          '<strong>' + _escHtml(c.nombre) + '</strong> — ' + c.faltas + ' faltas en el mes · ' + c.seguidas + ' seguidas como máximo · ' + c.porcentaje + '%' +
+          '<input id="infMotivo' + i + '" class="form-control" maxlength="500" placeholder="Motivo de las inasistencias" value="' + _escHtml(c.motivo).replace(/"/g, "&quot;") + '"' + (puede ? "" : " disabled") + '>' +
+          '<input id="infAccion' + i + '" class="form-control" maxlength="500" placeholder="Qué se hizo (llamado a la familia, EOE…)" value="' + _escHtml(c.accion).replace(/"/g, "&quot;") + '"' + (puede ? "" : " disabled") + '>' +
+          (puede ? '<button class="btn btn-primary btn-sm" onclick="guardarMotivoCaso(' + i + ')">💾 Guardar</button>' : '') + '</div>';
+      }).join("");
+  });
+}
+function resumenInforme(d) {
+  var dif = d.promedioAnterior === null ? "sin datos del mes anterior" : (d.promedio - d.promedioAnterior >= 0 ? "+" : "") + (d.promedio - d.promedioAnterior) + " puntos respecto del mes anterior";
+  return '<p><strong>Promedio de asistencia: ' + d.promedio + '%</strong> (' + dif + ')<br>Días de clase registrados: ' + d.dias + ' · Alumnos: ' + d.alumnos +
+    ' · Sin ninguna falta: ' + d.sinFaltas + '<br>Casos destacados (3 faltas seguidas o 5 en el mes): <strong>' + d.casos.length + '</strong></p>';
+}
+function guardarMotivoCaso(i) {
+  var c = informeActual.casos[i];
+  var datos = {id_alumno: c.id_alumno, mes: informeActual.mes, grado: informeActual.grado, seccion: informeActual.seccion,
+    motivo: document.getElementById("infMotivo" + i).value, accion: document.getElementById("infAccion" + i).value};
+  callBackend("guardarMotivo", datos, function(res) {
+    if (!res.ok) { toast("❌ " + res.error); return; }
+    c.motivo = datos.motivo; c.accion = datos.accion;
+    toast("✅ Guardado");
+  });
+}
+function imprimirInformeMensual() {
+  var d = informeActual, w = window.open("", "_blank");
+  if (!w) { toast("Permití las ventanas emergentes para imprimir"); return; }
+  var celda = function(t) { return '<td style="border:1px solid #ccc;padding:5px">' + t + '</td>'; };
+  w.document.write('<!DOCTYPE html><meta charset="utf-8"><title>Informe de asistencia ' + d.grado + d.seccion + ' ' + d.mes + '</title>' +
+    '<style>@page{size:A4;margin:14mm}body{font-family:Arial,sans-serif;font-size:12px;-webkit-print-color-adjust:exact;print-color-adjust:exact}table{width:100%;border-collapse:collapse}@media print{button{display:none}}</style>' +
+    '<button onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>' +
+    '<div style="display:flex;gap:12px;align-items:center;border-bottom:3px solid #B71C1C;padding-bottom:8px"><img src="' + ESCUELA_LOGO_B64 + '" style="height:60px">' +
+    '<div><b>' + _escHtml(agendaEscuela()) + '</b><br><small>' + _escHtml(agendaMembrete()) + '</small></div></div>' +
+    '<h2>Informe mensual de asistencia — ' + d.grado + '° ' + d.seccion + ' — ' + d.mes.split("-").reverse().join("/") + '</h2>' + resumenInforme(d) +
+    (d.casos.length ? '<table><tr>' + ["Alumno/a","Faltas","Seguidas","%","Motivo","Qué se hizo"].map(function(t) { return celda("<b>" + t + "</b>"); }).join("") + '</tr>' +
+      d.casos.map(function(c) { return '<tr>' + [_escHtml(c.nombre), c.faltas, c.seguidas, c.porcentaje + "%", _escHtml(c.motivo), _escHtml(c.accion)].map(celda).join("") + '</tr>'; }).join("") + '</table>' : '<p>No hay casos destacados.</p>') +
+    '<p style="margin-top:60px;text-align:right">_______________________<br>Firma</p>');
+  w.document.close();
 }
 
 // ── Feriados y recesos ──
