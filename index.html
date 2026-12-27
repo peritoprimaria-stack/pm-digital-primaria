@@ -899,6 +899,7 @@ function crearSeccionAgenda() {
         </select>
         <button class="btn btn-sm" style="background:#FFEBEE;border:1px solid #FFCDD2;color:#B71C1C" onclick="abrirGestionTipos()" title="Agregar, renombrar o desactivar las actividades de cada eje">⚙️ Actividades</button>
         <button class="btn btn-primary btn-sm" onclick="abrirFormAgenda()">+ Nuevo Evento</button>
+        <button class="btn btn-outline btn-sm" onclick="semanaPorWhatsApp(0)">📲 Enviar semana por WhatsApp</button>
         <button class="btn btn-sm" style="background:#FFEBEE;border:1px solid #FFCDD2;color:#B71C1C" onclick="imprimirAgenda()">🖨️ PDF / Imprimir</button>
       </div>
     </div>
@@ -992,6 +993,41 @@ function crearSeccionAgenda() {
   // Listener para cerrar modal al click fuera
   document.getElementById('modal-agenda-overlay').addEventListener('click', function(e) {
     if (e.target === this) cerrarFormAgenda();
+  });
+}
+
+// ── Semana por WhatsApp ── (salto: 0 = esta semana, 1 = la que viene)
+function semanaPorWhatsApp(salto) {
+  var hoy = new Date();
+  var lunes = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - ((hoy.getDay() + 6) % 7) + salto * 7);
+  var domingo = new Date(lunes.getFullYear(), lunes.getMonth(), lunes.getDate() + 6);
+  var meses = [lunes];
+  if (domingo.getMonth() !== lunes.getMonth()) meses.push(domingo);    // semana a caballo de dos meses
+  Promise.all(meses.map(function(f) {
+    return agendaCall({accion: "obtenerEventosAgenda", mes: f.getMonth() + 1, anio: f.getFullYear(), verTodos: agendaVerTodos});
+  })).then(function(respuestas) {
+    var falla = respuestas.filter(function(r) { return !r.ok; })[0];
+    if (falla) { toast("❌ " + falla.error); return; }
+    var eventos = [].concat.apply([], respuestas.map(function(r) { return r.eventos; })).map(function(e) {
+      var p = e.fecha.split("/");
+      return Object.assign({dia: new Date(+p[2], p[1] - 1, +p[0])}, e);
+    }).filter(function(e) { return e.dia >= lunes && e.dia <= domingo; })
+      .sort(function(a, b) { return a.dia - b.dia || String(a.horaInicio).localeCompare(String(b.horaInicio)); });
+    var corta = function(f) { return f.getDate() + "/" + (f.getMonth() + 1); };
+    var dias = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"], anterior = "";
+    var texto = "📓 *Agenda Directiva — semana del " + corta(lunes) + " al " + corta(domingo) + "*";
+    eventos.forEach(function(e) {
+      var dia = dias[e.dia.getDay()] + " " + corta(e.dia);
+      if (dia !== anterior) { texto += "\n\n*" + dia + "*"; anterior = dia; }
+      texto += "\n• " + (e.horaInicio ? e.horaInicio + (e.horaFin ? " a " + e.horaFin : "") + " · " : "") + e.tipo + (e.nombreUsuario ? " (" + e.nombreUsuario + ")" : "");
+      if (String(e.descripcion || "").trim()) texto += "\n   ↳ " + String(e.descripcion).trim().replace(/\s*\n\s*/g, " ");
+    });
+    if (!eventos.length) texto += "\n\nSin actividades cargadas.";
+    var opciones = [{label: salto ? "◀ Esta semana" : "Semana que viene ▶", cls: "btn-outline", fn: "semanaPorWhatsApp(" + (salto ? 0 : 1) + ")"}];
+    abrirModal("📲 Enviar por WhatsApp",
+      '<div style="white-space:pre-wrap;font-size:13px;background:#f5f5f5;padding:10px;border-radius:8px;max-height:45vh;overflow-y:auto">' + _escHtml(texto) + '</div>' +
+      (eventos.length ? '<a class="btn btn-primary" style="display:inline-block;margin-top:10px;text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent(texto) + '">Abrir WhatsApp</a>' : ''),
+      opciones);
   });
 }
 
