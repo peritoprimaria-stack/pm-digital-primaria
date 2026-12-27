@@ -1644,6 +1644,7 @@ function construirMenu() {
     {id:"reportes", icon:"📈", label:"Reportes", roles:["director","vicedirector","secretario","representante_legal"]},
     {id:"ausencias_docentes", icon:"👨‍🏫", label:"Aus. Docentes", roles:["director","vicedirector","secretario","representante_legal"]},
     {id:"reuniones", icon:"🤝", label:"Reuniones de Padres", roles:["director","vicedirector","secretario","maestro","representante_legal"]},
+    {id:"docentes", icon:"🧑‍🏫", label:"Docentes", roles:["director","vicedirector","secretario","representante_legal"]},
     {id:"agenda", icon:"📓", label:"Agenda Directiva", roles:["director","vicedirector","secretario","representante_legal"]},
     {section:"EOE", roles:["director","vicedirector","secretario","eoe","representante_legal"]},
     {id:"legajos", icon:"📂", label:"Legajos EOE", roles:["director","vicedirector","secretario","eoe","representante_legal"]},
@@ -1687,7 +1688,7 @@ function navegarA(pagina) {
     alumnos:"Alumnos", seguimientos:"Seguimientos", boletin:"Boletines", horarios:"Horarios", reportes:"Reportes",
     ausencias_docentes:"Ausencias Docentes", reuniones:"Reuniones de Padres",
     legajos:"Legajos EOE", mensajes:"Mensajes", usuarios:"Usuarios",
-    cierreciclo:"Cierre de Ciclo", configuracion:"Configuración", agenda:"Agenda Directiva"
+    cierreciclo:"Cierre de Ciclo", configuracion:"Configuración", agenda:"Agenda Directiva", docentes:"Docentes"
   };
   document.getElementById("pageTitle").textContent = titulos[pagina] || pagina;
 
@@ -1707,7 +1708,8 @@ function navegarA(pagina) {
     usuarios: renderUsuarios,
     cierreciclo: renderCierreCiclo,
     configuracion: renderConfiguracion,
-    agenda: renderPaginaAgenda
+    agenda: renderPaginaAgenda,
+    docentes: renderDocentes
   };
 
   if (paginas[pagina]) paginas[pagina]();
@@ -2018,6 +2020,65 @@ function setObs(idx, val) { asistenciaActual[idx].observacion = val; }
 function marcarTodos(estado) {
   asistenciaActual.forEach(function(a){ a.estado = estado; });
   renderListaAsistencia();
+}
+
+// ── Docentes ──
+var docentes = [];
+var CAMPOS_DOC = [["apellido","Apellido *"],["nombre","Nombre *"],["dni","DNI *"],["cuil","CUIL"],["fecha_nacimiento","Fecha de nacimiento","date"],["telefono","Teléfono","tel"],
+  ["email","Correo electrónico","email"],["cargo","Cargo"],["situacion_revista","Situación de revista"],["curso","Curso/s"],["fecha_ingreso","Fecha de ingreso","date"]];
+function renderDocentes() {
+  document.getElementById("pageContent").innerHTML = '<div class="card"><div class="card-title">🧑‍🏫 Docentes</div><div class="filtros">' +
+    '<input id="docBuscar" class="form-control" style="max-width:260px" placeholder="Buscar por nombre o DNI" oninput="pintarDocentes()">' +
+    '<select id="docEstado" class="form-control" style="width:130px" onchange="pintarDocentes()"><option value="1">Activos</option><option value="0">Bajas</option></select>' +
+    '<button class="btn btn-primary" onclick="formDocente()">+ Nuevo docente</button></div><div id="docLista">Cargando…</div></div>';
+  cargarDocentes();
+}
+function cargarDocentes() {
+  callBackend("getDocentes", {}, function(res) {
+    if (!res.ok) { toast("❌ " + res.error); return; }
+    docentes = res.data.sort(function(a, b) { return a.apellido.localeCompare(b.apellido); });
+    pintarDocentes();
+  });
+}
+function pintarDocentes() {
+  var cont = document.getElementById("docLista");
+  if (!cont) return;
+  var q = document.getElementById("docBuscar").value.toLowerCase(), activos = document.getElementById("docEstado").value === "1";
+  cont.innerHTML = docentes.map(function(d, i) {
+    if (d.activo !== activos || (d.apellido + " " + d.nombre + " " + d.dni).toLowerCase().indexOf(q) < 0) return "";
+    return '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;border-bottom:1px solid #eee;padding:8px 0"><div><strong>' +
+      _escHtml(d.apellido + ", " + d.nombre) + '</strong><br><small>' + _escHtml([d.cargo, d.situacion_revista, d.curso, d.telefono, d.email].filter(Boolean).join(" · ")) + '</small></div><div>' +
+      '<button class="btn btn-outline btn-sm" onclick="formDocente(' + i + ')">✏️ Ver / editar</button> ' +
+      '<button class="btn btn-outline btn-sm" onclick="estadoDocente(' + i + ')">' + (d.activo ? "Dar de baja" : "Reactivar") + '</button></div></div>';
+  }).join("") || "<p>No hay docentes para mostrar.</p>";
+}
+function formDocente(i) {
+  var d = i === undefined ? {} : docentes[i];
+  var viejo = document.getElementById("docOverlay");
+  if (viejo) viejo.remove();
+  document.body.insertAdjacentHTML("beforeend", '<div class="ag-overlay show" id="docOverlay"><div class="ag-modal" style="max-width:520px">' +
+    '<button class="ag-x" onclick="document.getElementById(\'docOverlay\').remove()">✕</button><h3>' + (d.id ? "Editar docente" : "Nuevo docente") + '</h3>' +
+    CAMPOS_DOC.map(function(c) { return '<label style="display:block;margin-top:8px;font-size:12px">' + c[1] + '<input class="form-control" id="doc_' + c[0] + '" type="' + (c[2] || "text") + '" maxlength="150"></label>'; }).join("") +
+    '<button class="btn btn-primary" style="margin-top:14px" onclick="guardarDocente(\'' + (d.id || "") + '\')">💾 Guardar</button></div></div>');
+  CAMPOS_DOC.forEach(function(c) { document.getElementById("doc_" + c[0]).value = d[c[0]] || ""; });
+}
+function guardarDocente(id) {
+  var datos = {id: id};
+  CAMPOS_DOC.forEach(function(c) { datos[c[0]] = document.getElementById("doc_" + c[0]).value; });
+  callBackend("guardarDocente", datos, function(res) {
+    if (!res.ok) { toast("❌ " + res.error); return; }
+    document.getElementById("docOverlay").remove();
+    toast("✅ Guardado");
+    cargarDocentes();
+  });
+}
+function estadoDocente(i) {
+  var d = docentes[i];
+  if (d.activo && !confirm("¿Dar de baja a " + d.apellido + ", " + d.nombre + "?")) return;
+  callBackend("estadoDocente", {id: d.id, activo: String(!d.activo)}, function(res) {
+    if (!res.ok) { toast("❌ " + res.error); return; }
+    cargarDocentes();
+  });
 }
 
 // ── Informe mensual por curso ──
