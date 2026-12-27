@@ -3442,12 +3442,50 @@ function verAlumno(al) {
     ${al.observaciones_medicas ? '<div class="alert alert-warning" style="margin-top:12px">⚕️ '+al.observaciones_medicas+'</div>' : ''}`,
     [
       {label:"📄 Ver boletín", cls:"btn-primary", fn:'verBoletin("'+al.id_alumno+'")'},
+      {label:"📚 Historial escolar", cls:"btn-outline", fn:'abrirHistorialEscolar("'+al.id_alumno+'")', show: ["director","vicedirector","secretario","representante_legal"].includes(APP.usuario.rol)},
       {label:"🩹 Acta accidente", cls:"btn-outline", fn:'abrirActaAccidente("'+al.id_alumno+'")'},
       {label:"✏️ Editar", cls:"btn-outline", fn:'abrirModalEditarAlumno('+JSON.stringify(al).replace(/'/g,"&#39;")+')', show: ["director","vicedirector","secretario","representante_legal"].includes(APP.usuario.rol)},
       {label:"🔑 Restablecer clave portal", cls:"btn-outline", fn:'resetClavePortalAlumno("'+al.id_alumno+'","'+(al.apellido+', '+al.nombre).replace(/'/g,"&#39;")+'")', show: ["director","vicedirector","secretario","representante_legal"].includes(APP.usuario.rol)},
       {label:"🚫 Dar de baja", cls:"btn-danger", fn:'confirmarDarDeBajaAlumno("'+al.id_alumno+'","'+(al.apellido+', '+al.nombre).replace(/'/g,"&#39;")+'")', show: ["director","vicedirector","secretario","representante_legal"].includes(APP.usuario.rol)}
     ]
   );
+}
+
+// ── Historial escolar ──
+function abrirHistorialEscolar(id) {
+  abrirModal("📚 Historial escolar",
+    '<p>El <b>completo</b> incluye seguimientos y actuaciones del EOE: es <b>confidencial</b>.</p><p style="margin-top:8px">Para entregar fuera del equipo directivo, usá <b>Solo notas y asistencia</b>.</p>',
+    [{label:"Solo notas y asistencia", cls:"btn-outline", fn:'imprimirHistorial("' + id + '", false)'},
+     {label:"Completo", cls:"btn-primary", fn:'imprimirHistorial("' + id + '", true)'}]);
+}
+function imprimirHistorial(id, completo) {
+  var w = window.open("", "_blank");
+  if (!w) { toast("Permití las ventanas emergentes para ver el historial"); return; }
+  w.document.write("Reuniendo el historial…");
+  callBackend("getHistorialEscolar", {id_alumno: id}, function(res) {
+    if (!res.ok) { w.close(); toast("❌ " + res.error); return; }
+    var d = res.data;
+    var tabla = function(cab, filas) {
+      var tr = function(f, t) { return "<tr>" + f.map(function(x) { return "<" + t + ">" + _escHtml(String(x)) + "</" + t + ">"; }).join("") + "</tr>"; };
+      return filas.length ? "<table><thead>" + tr(cab, "th") + "</thead>" + filas.map(function(f) { return tr(f, "td"); }).join("") + "</table>" : "<p>Sin registros.</p>";
+    };
+    var registros = function(lista) { return tabla(["Fecha", "Tipo", "Registró", "Detalle"], lista.map(function(r) { return [r.fecha, r.tipo, r.autor, r.texto]; })); };
+    var cuerpo = d.anios.map(function(y) {
+      var a = y.asistencia, total = a.P + a.A + a.T + a.RA;
+      return "<h3>Ciclo " + _escHtml(y.anio) + (y.curso ? " — " + _escHtml(y.curso) : "") + "</h3><h4>Calificaciones</h4>" +
+        tabla(["Área", "Informe 1", "Informe 2", "Informe 3", "Per. extendido", "Final"], y.notas.map(function(n) { return [n[0].replace(/_/g, " ")].concat(n.slice(1)); })) +
+        "<h4>Asistencia</h4>" + (total ? "<p>Días registrados: " + total + " · Presentes: " + a.P + " · Ausentes: " + a.A + " · Tardes: " + a.T + " · Retiros: " + a.RA + " · <b>" + Math.round((total - a.A) * 100 / total) + "% de asistencia</b></p>" : "<p>Sin registros.</p>") +
+        (completo ? "<h4>Seguimientos (dirección y docentes)</h4>" + registros(y.seguimientos) + "<h4>Actuaciones del EOE</h4>" + registros(y.eoe) : "");
+    }).join("") || "<p>No hay registros de este alumno.</p>";
+    w.document.open();
+    w.document.write('<!DOCTYPE html><meta charset="utf-8"><title>Historial escolar</title><style>@page{size:A4;margin:14mm}body{font-family:Arial,sans-serif;font-size:11px;-webkit-print-color-adjust:exact;print-color-adjust:exact}h3{color:#B71C1C;border-bottom:1px solid #B71C1C;break-after:avoid}h4{margin:10px 0 4px;break-after:avoid}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ccc;padding:3px 5px;text-align:left;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}th{background:#FFEBEE}tr{break-inside:avoid}@media print{button{display:none}}</style>' +
+      '<button onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>' +
+      '<div style="display:flex;gap:12px;align-items:center;border-bottom:3px solid #B71C1C;padding-bottom:8px"><img src="' + ESCUELA_LOGO_B64 + '" style="height:60px"><div><b>' + _escHtml(agendaEscuela()) + '</b><br><small>' + _escHtml(agendaMembrete()) + '</small></div></div>' +
+      '<h2>Historial escolar — ' + _escHtml(d.nombre) + '</h2><p>DNI: ' + _escHtml(d.dni) + (completo ? ' · <b style="color:#B71C1C">CONFIDENCIAL</b>' : '') + '</p>' + cuerpo +
+      '<p style="margin-top:50px;text-align:right">_______________________<br>Firma</p>');
+    w.document.close();
+    cerrarModal();
+  });
 }
 
 function talonesFamilia() {
